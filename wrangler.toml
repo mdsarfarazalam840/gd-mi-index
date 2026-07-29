@@ -1,0 +1,25 @@
+# ──────────────────────────────────────────────
+# Cloudflare Pages Configuration for Next.js
+# ──────────────────────────────────────────────
+name = "gd-mi-index"
+compatibility_date = "2024-12-01"
+compatibility_flags = ["nodejs_compat"]
+pages_build_output_dir = ".vercel/output/static"
+
+# ──────────────────────────────────────────────
+# Development Environment
+# ──────────────────────────────────────────────
+[env.dev]
+name = "gd-mi-index-dev"
+
+[env.dev.vars]
+ENVIRONMENT = "development"
+
+# ──────────────────────────────────────────────
+# Production Environment
+# ──────────────────────────────────────────────
+[env.production]
+name = "gd-mi-index"
+
+[env.production.vars]
+ENVIRONMENT = "production"

@@ -1,4 +1,4 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { Inter } from 'next/font/google';
 import './globals.css';
 import { ThemeProvider } from '@/components/ThemeProvider';
@@ -15,7 +15,11 @@ export const metadata: Metadata = {
     description: 'Modern, feature-rich Google Drive index with search, media viewing, and download capabilities',
     keywords: ['google drive', 'index', 'file browser', 'media viewer'],
     authors: [{ name: 'GD-Index' }],
-    viewport: 'width=device-width, initial-scale=1',
+};
+
+export const viewport: Viewport = {
+    width: 'device-width',
+    initialScale: 1,
     themeColor: [
         { media: '(prefers-color-scheme: light)', color: 'white' },
         { media: '(prefers-color-scheme: dark)', color: '#0f172a' },
