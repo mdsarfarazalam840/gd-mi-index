@@ -5,26 +5,29 @@
     "private": true,
     "scripts": {
         "dev": "next dev",
+        "predev": "node scripts/copy-libass.mjs",
         "build": "next build",
+        "prebuild": "node scripts/copy-libass.mjs",
         "start": "next start",
-        "lint": "next lint"
+        "lint": "next lint",
+        "postinstall": "node scripts/copy-libass.mjs"
     },
     "dependencies": {
+        "@ffmpeg/ffmpeg": "^0.12.15",
+        "@ffmpeg/util": "^0.12.2",
         "@tanstack/react-virtual": "^3.13.21",
         "@types/video.js": "^7.3.58",
-        "axios": "^1.6.8",
         "clsx": "^2.1.0",
-        "date-fns": "^3.6.0",
-        "framer-motion": "^12.35.2",
-        "googleapis": "^169.0.0",
+        "libass-wasm": "^4.1.0",
         "lucide-react": "^0.344.0",
+        "movi-player": "^0.3.5",
         "next": "15.1.0",
         "next-themes": "^0.3.0",
         "react": "^18.3.1",
         "react-dom": "^18.3.1",
-        "shaka-player": "^4.16.14",
         "tailwind-merge": "^2.2.2",
         "video.js": "^8.23.4",
+        "web-demuxer": "^4.0.0",
         "zustand": "^4.5.2"
     },
     "devDependencies": {

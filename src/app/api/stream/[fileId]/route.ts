@@ -1,7 +1,65 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { driveClient } from '@/lib/google-drive';
-import { spawn } from 'child_process';
-import { PassThrough } from 'stream';
+
+const EXTENSION_MIME_MAP: Record<string, string> = {
+    mp4: 'video/mp4',
+    m4v: 'video/mp4',
+    mkv: 'video/x-matroska',
+    webm: 'video/webm',
+    avi: 'video/x-msvideo',
+    mov: 'video/quicktime',
+    wmv: 'video/x-ms-wmv',
+    flv: 'video/x-flv',
+    mpg: 'video/mpeg',
+    mpeg: 'video/mpeg',
+    ts: 'video/mp2t',
+    m2ts: 'video/mp2t',
+    '3gp': 'video/3gpp',
+    ogv: 'video/ogg',
+    vob: 'video/dvd',
+    divx: 'video/divx',
+    rm: 'application/vnd.rn-realmedia',
+    rmvb: 'application/vnd.rn-realmedia-vbr',
+    asf: 'video/x-ms-asf',
+    f4v: 'video/mp4',
+    hevc: 'video/mp4',
+    mts: 'video/mp2t',
+};
+
+function resolveMimeType(filename: string, driveMime: string | undefined): string {
+    if (driveMime && driveMime.startsWith('video/')) return driveMime;
+    const ext = filename.split('.').pop()?.toLowerCase() || '';
+    return EXTENSION_MIME_MAP[ext] || driveMime || 'video/mp4';
+}
+
+export async function HEAD(
+    request: NextRequest,
+    { params }: { params: Promise<{ fileId: string }> }
+) {
+    try {
+        const { fileId } = await params;
+        if (!fileId) {
+            return new NextResponse(null, { status: 400 });
+        }
+
+        const file = await driveClient.getFile(fileId);
+        if (!file) {
+            return new NextResponse(null, { status: 404 });
+        }
+
+        const headers = new Headers();
+        headers.set('Content-Type', resolveMimeType(file.name, file.mimeType));
+        headers.set('Accept-Ranges', 'bytes');
+        headers.set('Cache-Control', 'private, no-store');
+        if (file.size) {
+            headers.set('Content-Length', file.size);
+        }
+
+        return new NextResponse(null, { status: 200, headers });
+    } catch {
+        return new NextResponse(null, { status: 500 });
+    }
+}
 
 export async function GET(
     request: NextRequest,
@@ -9,115 +67,48 @@ export async function GET(
 ) {
     try {
         const { fileId } = await params;
-        const { searchParams } = new URL(request.url);
-        const audioTrackIndex = searchParams.get('audioTrack');
 
         if (!fileId) {
             return new NextResponse('File ID is required', { status: 400 });
         }
 
-        // Get file details to access mimeType and size
         const file = await driveClient.getFile(fileId);
         if (!file) {
             return new NextResponse('File not found', { status: 404 });
         }
 
         const range = request.headers.get('range');
-        const fileSize = parseInt(file.size || '0');
 
-        // If audioTrack is specified, we use ffmpeg to remux
-        if (audioTrackIndex !== null) {
-            console.log(`Streaming with audio track index: ${audioTrackIndex}`);
+        const upstream = await driveClient.getFileStream(fileId, range || undefined);
 
-            // For FFmpeg remuxing, we can't easily support range requests if the output format is not stable
-            // However, we can use fragmented MP4 to allow the browser to play it as a stream
-            const response = await driveClient.getFileStream(fileId);
-            const inputStream = response.data as any;
-            const outputStream = new PassThrough();
-
-            // FFmpeg command to map video and selected audio track
-            // -i pipe:0 -> read from stdin
-            // -map 0:v:0 -> first video track
-            // -map 0:a:${audioTrackIndex} -> selected audio track
-            // -c copy -> copy both codecs (no transcoding, very fast)
-            // -f mp4 -movflags frag_keyframe+empty_moov+default_base_moof -> fragmented MP4
-            // pipe:1 -> write to stdout
-            const ffmpeg = spawn('ffmpeg', [
-                '-i', 'pipe:0',
-                '-map', '0:v:0',
-                '-map', `0:${audioTrackIndex}`,
-                '-c', 'copy',
-                '-f', 'mp4',
-                '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
-                'pipe:1'
-            ]);
-
-            inputStream.pipe(ffmpeg.stdin);
-
-            ffmpeg.stderr.on('data', (data) => {
-                // console.log(`ffmpeg stderr: ${data}`);
-            });
-
-            ffmpeg.on('error', (err) => {
-                console.error('ffmpeg process error:', err);
-                outputStream.end();
-            });
-
-            ffmpeg.stdout.pipe(outputStream);
-
-            const webStream = new ReadableStream({
-                async start(controller) {
-                    for await (const chunk of outputStream) {
-                        controller.enqueue(chunk);
-                    }
-                    controller.close();
-                },
-            });
-
-            return new NextResponse(webStream, {
-                headers: {
-                    'Content-Type': 'video/mp4',
-                    'Accept-Ranges': 'none', // Range requests are hard with fragmented remuxing
-                },
-            });
+        if (!upstream.ok && upstream.status !== 206) {
+            console.error('Upstream Drive error:', upstream.status);
+            return new NextResponse('Upstream error', { status: upstream.status >= 500 ? 502 : upstream.status });
         }
 
-        // Default behavior: Direct stream with range support
-        const response = await driveClient.getFileStream(fileId, range || undefined);
-
-        // Create headers
         const headers = new Headers();
-        headers.set('Content-Type', file.mimeType || 'video/mp4');
+        headers.set('Content-Type', resolveMimeType(file.name, file.mimeType));
         headers.set('Accept-Ranges', 'bytes');
+        headers.set('Cache-Control', 'private, no-store');
+        headers.set('Content-Encoding', 'identity');
 
-        let status = 200;
-
-        if (range && fileSize > 0) {
-            status = 206;
-            const parts = range.replace(/bytes=/, "").split("-");
-            const start = parseInt(parts[0], 10);
-            const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-            const chunksize = (end - start) + 1;
-
-            headers.set('Content-Range', `bytes ${start}-${end}/${fileSize}`);
-            headers.set('Content-Length', chunksize.toString());
-        } else {
-            if (file.size) {
-                headers.set('Content-Length', file.size);
-            }
+        const contentRange = upstream.headers.get('content-range');
+        if (contentRange) {
+            headers.set('Content-Range', contentRange);
         }
 
-        const iterator = response.data as any;
-        const stream = new ReadableStream({
-            async start(controller) {
-                for await (const chunk of iterator) {
-                    controller.enqueue(chunk);
-                }
-                controller.close();
-            },
-        });
+        if (upstream.status === 206 && contentRange) {
+            const match = contentRange.match(/bytes\s+(\d+)-(\d+)\//);
+            if (match) {
+                headers.set('Content-Length', String(parseInt(match[2]) - parseInt(match[1]) + 1));
+            }
+        } else if (!range && file.size) {
+            headers.set('Content-Length', file.size);
+        }
 
-        return new NextResponse(stream, {
+        const status = range && upstream.status === 206 ? 206 : (upstream.status === 200 ? 200 : upstream.status);
+
+        return new NextResponse(upstream.body, {
             status,
             headers,
         });

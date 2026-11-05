@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { driveClient } from '@/lib/google-drive';
 
+export const runtime = 'edge';
+
 export async function GET(
     request: NextRequest,
     { params }: { params: Promise<{ fileId: string }> }
@@ -18,8 +20,8 @@ export async function GET(
             return new NextResponse('File not found', { status: 404 });
         }
 
-        // Get the stream from Google Drive
-        const response = await driveClient.getFileStream(fileId);
+        // Get the stream from Google Drive (raw fetch Response)
+        const upstream = await driveClient.getFileStream(fileId);
 
         // Create headers
         const headers = new Headers();
@@ -28,23 +30,17 @@ export async function GET(
             headers.set('Content-Length', file.size);
         }
 
-        // Force download with Content-Disposition
-        // Encode filename to handle special characters
+        // Force download with Content-Disposition.
+        // filename*= carries the full UTF-8 name (RFC 5987, percent-encoded).
+        // The legacy filename= fallback must be a bare quoted-string, so strip
+        // anything that could break out of the quotes or inject a header
+        // (quotes, backslashes, CR/LF, control chars) from the untrusted name.
         const safeFileName = encodeURIComponent(file.name).replace(/['()]/g, escape).replace(/\*/g, '%2A');
-        headers.set('Content-Disposition', `attachment; filename="${file.name}"; filename*=UTF-8''${safeFileName}`);
+        const asciiFallback = file.name.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_');
+        headers.set('Content-Disposition', `attachment; filename="${asciiFallback}"; filename*=UTF-8''${safeFileName}`);
 
-        // Create a ReadableStream from the node stream
-        const iterator = response.data as any;
-        const stream = new ReadableStream({
-            async start(controller) {
-                for await (const chunk of iterator) {
-                    controller.enqueue(chunk);
-                }
-                controller.close();
-            },
-        });
-
-        return new NextResponse(stream, {
+        // Forward the upstream body (Web ReadableStream) directly
+        return new NextResponse(upstream.body, {
             status: 200,
             headers,
         });

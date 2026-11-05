@@ -4,10 +4,15 @@ import { Home, ChevronRight } from 'lucide-react';
 import { useFileStore } from '@/store/useFileStore';
 
 export default function Breadcrumb() {
-    const { breadcrumbs, setCurrentFolder, setBreadcrumbs } = useFileStore();
+    const { breadcrumbs, setCurrentFolder, setBreadcrumbs, setSearchQuery, setFilters, searchQuery } =
+        useFileStore();
 
     const handleNavigate = (index: number) => {
         const newBreadcrumbs = breadcrumbs.slice(0, index + 1);
+        // Clear any active search/filter so the target folder shows its full
+        // listing from page 1 instead of an empty filtered view.
+        if (searchQuery) setSearchQuery('');
+        setFilters({ category: '' });
         setBreadcrumbs(newBreadcrumbs);
         setCurrentFolder(newBreadcrumbs[newBreadcrumbs.length - 1].id);
     };

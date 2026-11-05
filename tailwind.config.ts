@@ -3,7 +3,6 @@ import type { Config } from 'tailwindcss';
 const config: Config = {
     darkMode: 'class',
     content: [
-        './src/pages/**/*.{js,ts,jsx,tsx,mdx}',
         './src/components/**/*.{js,ts,jsx,tsx,mdx}',
         './src/app/**/*.{js,ts,jsx,tsx,mdx}',
     ],
@@ -75,8 +74,8 @@ const config: Config = {
                     '50%': { transform: 'translateY(-5px)' },
                 },
                 pulseGlow: {
-                    '0%, 100%': { opacity: '1', filter: 'drop-shadow(0 0 8px rgba(var(--primary), 0.3))' },
-                    '50%': { opacity: '0.8', filter: 'drop-shadow(0 0 15px rgba(var(--primary), 0.6))' },
+                    '0%, 100%': { opacity: '1', filter: 'drop-shadow(0 0 8px hsl(var(--primary) / 0.3))' },
+                    '50%': { opacity: '0.8', filter: 'drop-shadow(0 0 15px hsl(var(--primary) / 0.6))' },
                 }
             },
             animation: {

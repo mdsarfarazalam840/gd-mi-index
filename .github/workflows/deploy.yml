@@ -2,15 +2,17 @@ name: CI/CD Pipeline — Cloudflare Pages
 
 on:
   push:
-    branches: [main, develop]
+    branches: [master, Feat-new-ui-and-tech-specific]
   pull_request:
-    branches: [main]
+    branches: [master]
 
 env:
-  NODE_VERSION: '18'
+  NODE_VERSION: '20'
 
 # ═══════════════════════════════════════════════
-# Stage 1 — Build & Lint
+# Stage 1 — Build & Lint (single source of truth)
+# Builds once, uploads .vercel/output/static as an
+# artifact that both deploy jobs reuse verbatim.
 # ═══════════════════════════════════════════════
 jobs:
   build:
@@ -26,24 +28,24 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
 
+      # Runs `postinstall` (scripts/copy-libass.mjs) which vendors the
+      # libass-wasm worker + wasm into public/libass/ before the build.
       - name: Install dependencies
         run: npm ci
 
       - name: Lint
         run: npm run lint -- --max-warnings=0
-        continue-on-error: true
 
-      - name: Build Next.js
-        run: npm run build
-        env:
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GOOGLE_ACCESS_TOKEN: ${{ secrets.GOOGLE_ACCESS_TOKEN }}
-          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-          GOOGLE_REDIRECT_URI: ${{ secrets.GOOGLE_REDIRECT_URI }}
-          NEXTAUTH_SECRET: ${{ secrets.NEXTAUTH_SECRET }}
-          NEXTAUTH_URL: ${{ secrets.NEXTAUTH_URL }}
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+      - name: Build (next-on-pages)
+        run: npx --yes @cloudflare/next-on-pages@1
+
+      - name: Upload build output
+        uses: actions/upload-artifact@v4
+        with:
+          name: pages-build
+          path: .vercel/output/static
+          retention-days: 1
+          include-hidden-files: true
 
   # ═══════════════════════════════════════════════
   # Stage 2 — Deploy Preview (Dev)
@@ -52,7 +54,7 @@ jobs:
   deploy-preview:
     name: 🚀 Deploy Preview (Dev)
     needs: build
-    if: github.ref == 'refs/heads/develop' || github.event_name == 'pull_request'
+    if: github.ref == 'refs/heads/Feat-new-ui-and-tech-specific' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -64,26 +66,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Download build output
+        uses: actions/download-artifact@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build
-        run: npm run build
-        env:
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GOOGLE_ACCESS_TOKEN: ${{ secrets.GOOGLE_ACCESS_TOKEN }}
-          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-          GOOGLE_REDIRECT_URI: ${{ secrets.GOOGLE_REDIRECT_URI }}
-          NEXTAUTH_SECRET: ${{ secrets.NEXTAUTH_SECRET }}
-          NEXTAUTH_URL: ${{ secrets.NEXTAUTH_URL }}
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          name: pages-build
+          path: .vercel/output/static
 
       - name: Deploy to Cloudflare Pages (Preview)
         id: deploy
@@ -91,7 +78,7 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy .next/static --project-name=gd-mi-index --branch=dev
+          command: pages deploy --project-name=gd-mi-index --branch=dev
 
       - name: Summary
         run: |
@@ -105,7 +92,7 @@ jobs:
   deploy-production:
     name: 🌍 Deploy Production
     needs: build
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: github.ref == 'refs/heads/master' && github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -117,26 +104,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Download build output
+        uses: actions/download-artifact@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build
-        run: npm run build
-        env:
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GOOGLE_ACCESS_TOKEN: ${{ secrets.GOOGLE_ACCESS_TOKEN }}
-          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
-          GOOGLE_REDIRECT_URI: ${{ secrets.GOOGLE_REDIRECT_URI }}
-          NEXTAUTH_SECRET: ${{ secrets.NEXTAUTH_SECRET }}
-          NEXTAUTH_URL: ${{ secrets.NEXTAUTH_URL }}
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          name: pages-build
+          path: .vercel/output/static
 
       - name: Deploy to Cloudflare Pages (Production)
         id: deploy
@@ -144,7 +116,7 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy .next/static --project-name=gd-mi-index --branch=main
+          command: pages deploy --project-name=gd-mi-index --branch=main
 
       - name: Summary
         run: |
