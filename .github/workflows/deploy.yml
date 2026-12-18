@@ -78,7 +78,10 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy --project-name=gd-mi-index --branch=dev
+          # --commit-dirty=true: next-on-pages generates .vercel/ in the
+          # checkout, so the worktree is never clean; wrangler refuses to
+          # deploy a dirty worktree in CI without this flag.
+          command: pages deploy .vercel/output/static --project-name=gd-mi-index --branch=dev --commit-dirty=true
 
       - name: Summary
         run: |
@@ -116,7 +119,7 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy --project-name=gd-mi-index --branch=main
+          command: pages deploy .vercel/output/static --project-name=gd-mi-index --branch=main --commit-dirty=true
 
       - name: Summary
         run: |
