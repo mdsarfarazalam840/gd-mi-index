@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useCallback } from 'react';
+import { usePathname } from 'next/navigation';
 
 // Key for session storage
 const WELCOME_KEY = 'gd_index_welcome_seen';
@@ -16,6 +17,7 @@ function hasSeenWelcome(): boolean {
 }
 
 export default function WelcomeOverlay({ children }: { children: React.ReactNode }) {
+    const pathname = usePathname();
     // Start as true (show welcome) unless session already seen
     const [showWelcome, setShowWelcome] = useState(() => !hasSeenWelcome());
     const [isAnimatingOut, setIsAnimatingOut] = useState(false);
@@ -33,8 +35,8 @@ export default function WelcomeOverlay({ children }: { children: React.ReactNode
         }, 1500);
     }, []);
 
-    // If welcome was already seen, render children directly
-    if (dismissed && !showWelcome) {
+    // Never cover the access screen, and skip once dismissed.
+    if (pathname === '/unlock' || (dismissed && !showWelcome)) {
         return <>{children}</>;
     }
 

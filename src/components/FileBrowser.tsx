@@ -3,6 +3,7 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { useFileStore } from '@/store/useFileStore';
 import { useUIStore } from '@/store/useUIStore';
+import { useFramexStore } from '@/store/useFramexStore';
 import { DriveFile } from '@/types';
 import { isFolder } from '@/utils/fileHelpers';
 import ViewToggle from '@/components/ViewToggle';
@@ -15,6 +16,9 @@ import { Loader2 } from 'lucide-react';
 const FilterPanel = dynamic(() => import('@/components/FilterPanel'), { ssr: false });
 const ImageViewer = dynamic(() => import('@/components/ImageViewer'), { ssr: false });
 const VideoPlayer = dynamic(() => import('@/components/VideoPlayerMovi'), { ssr: false });
+const FramexPlayer = dynamic(() => import('@/components/FramexPlayer'), { ssr: false });
+const FramexBrowser = dynamic(() => import('@/components/FramexBrowser'), { ssr: false });
+const FramexDeepLink = dynamic(() => import('@/components/FramexDeepLink'), { ssr: false });
 
 const PAGE_SIZE = 50;
 
@@ -45,11 +49,14 @@ export default function FileBrowser({ initialFiles }: FileBrowserProps) {
     // Subscribe to viewer open-state so their dynamic chunks load only on demand
     const imageViewerOpen = useUIStore((s) => s.imageViewerOpen);
     const videoPlayerOpen = useUIStore((s) => s.videoPlayerOpen);
+    const framexRequest = useFramexStore((s) => s.request);
+    const framexBrowserOpen = useFramexStore((s) => s.browserOpen);
 
-    // Skip the first client fetch when the server already provided the listing
-    const skipNextFetchRef = useRef(initialFiles.length > 0);
+    // First mount uses the server-rendered first page: refetch the complete
+    // listing quietly (no spinner, no scroll) so the rest appears seamlessly.
+    const isFirstFetchRef = useRef(initialFiles.length > 0);
 
-    // Seed the store from the server-rendered (complete) listing, once.
+    // Seed the store from the server-rendered first page, once.
     useEffect(() => {
         if (initialFiles.length > 0) {
             setFiles(initialFiles);
@@ -58,12 +65,19 @@ export default function FileBrowser({ initialFiles }: FileBrowserProps) {
     }, []);
 
     // Fetch the COMPLETE listing for the current folder (or search results).
-    // The server walks all Drive pages, so a single fetch returns everything;
+    // The API walks all Drive pages, so a single fetch returns everything;
     // filtering, sorting and pagination all happen client-side below.
     const fetchListing = useCallback(async () => {
-        setIsLoading(true);
+        // Quiet refetch after the server render: keep the current view on
+        // screen and swap in the full listing when it arrives.
+        const quiet = isFirstFetchRef.current;
+        isFirstFetchRef.current = false;
+
+        if (!quiet) {
+            setIsLoading(true);
+            window.scrollTo({ top: 0, behavior: 'instant' });
+        }
         setError(null);
-        window.scrollTo({ top: 0, behavior: 'instant' });
 
         try {
             if (searchQuery.trim()) {
@@ -82,20 +96,18 @@ export default function FileBrowser({ initialFiles }: FileBrowserProps) {
             setFiles(result.data || []);
         } catch (error: any) {
             console.error('Error loading files:', error);
-            setError(error.message || 'Failed to load files');
-            setFiles([]);
+            // A failed background refetch keeps the server-rendered page.
+            if (!quiet) {
+                setError(error.message || 'Failed to load files');
+                setFiles([]);
+            }
         } finally {
-            setIsLoading(false);
+            if (!quiet) setIsLoading(false);
         }
     }, [currentFolder, searchQuery, setFiles, setIsLoading, setError]);
 
     // Reload the full listing whenever the folder or search query changes.
     useEffect(() => {
-        // Server already provided the first listing — don't refetch on mount.
-        if (skipNextFetchRef.current) {
-            skipNextFetchRef.current = false;
-            return;
-        }
         resetPagination();
         fetchListing();
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -223,6 +235,9 @@ export default function FileBrowser({ initialFiles }: FileBrowserProps) {
             {/* Media Viewers — mount only when open so their chunks load on demand */}
             {imageViewerOpen && <ImageViewer />}
             {videoPlayerOpen && <VideoPlayer />}
+            {(framexBrowserOpen || framexRequest) && <FramexBrowser />}
+            {framexRequest && <FramexPlayer />}
+            <FramexDeepLink />
         </>
     );
 }

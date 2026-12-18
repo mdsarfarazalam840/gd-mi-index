@@ -1,27 +1,50 @@
 'use client';
 
-import { Search, Moon, Sun, Menu, HardDrive } from 'lucide-react';
+import { Search, Moon, Sun, Menu, HardDrive, Tv, Lock } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { useFileStore } from '@/store/useFileStore';
-import { useState, useEffect } from 'react';
+import { useFramexStore } from '@/store/useFramexStore';
+import { useState, useEffect, useRef } from 'react';
 
 export default function Header() {
     const { theme, setTheme } = useTheme();
     const { searchQuery, setSearchQuery, setCurrentFolder, setBreadcrumbs, setFilters } =
         useFileStore();
+    const setBrowserOpen = useFramexStore((s) => s.setBrowserOpen);
     const [mounted, setMounted] = useState(false);
+    // Local echo of the input so typing is instant; the store (which drives
+    // the /api/search fetch) updates after the debounce.
+    const [inputValue, setInputValue] = useState(searchQuery);
+    const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     useEffect(() => {
         setMounted(true);
     }, []);
 
+    // Keep the input in sync when the query is cleared elsewhere (e.g. goHome).
+    useEffect(() => {
+        setInputValue(searchQuery);
+    }, [searchQuery]);
+
+    // Debounce so typing doesn't fire a /api/search request per keystroke.
     const handleSearch = (e: React.ChangeEvent<HTMLInputElement>) => {
-        setSearchQuery(e.target.value);
+        const value = e.target.value;
+        setInputValue(value);
+        if (debounceRef.current) clearTimeout(debounceRef.current);
+        debounceRef.current = setTimeout(() => setSearchQuery(value), 350);
     };
+
+    useEffect(() => {
+        return () => {
+            if (debounceRef.current) clearTimeout(debounceRef.current);
+        };
+    }, []);
 
     // Reset to the root listing: clear search, any active filter, and the
     // breadcrumb trail so the home view isn't stranded behind a stale filter.
     const goHome = () => {
+        if (debounceRef.current) clearTimeout(debounceRef.current);
+        setInputValue('');
         setSearchQuery('');
         setFilters({ category: '' });
         setBreadcrumbs([{ id: 'root', name: 'Home' }]);
@@ -70,7 +93,7 @@ export default function Header() {
                         <input
                             type="text"
                             placeholder="Search files and folders..."
-                            value={searchQuery}
+                            value={inputValue}
                             onChange={handleSearch}
                             className="w-full h-10 pl-11 pr-4 rounded-full border border-white/10 bg-white/5 text-sm focus:outline-none focus:ring-1 focus:ring-primary/50 focus:border-primary/50 smooth-transition placeholder:text-muted-foreground/60 shadow-inner hover:bg-white/10"
                         />
@@ -79,6 +102,16 @@ export default function Header() {
 
                 {/* Actions */}
                 <div className="flex items-center gap-2">
+                    {/* frameX watch button */}
+                    <button
+                        onClick={() => setBrowserOpen(true)}
+                        className="flex items-center gap-2 px-3 py-2 rounded-xl bg-primary/10 hover:bg-primary/20 border border-primary/20 text-primary smooth-transition"
+                        title="Browse frameX movies and series"
+                    >
+                        <Tv className="h-4 w-4" />
+                        <span className="hidden sm:inline text-sm font-medium">Watch</span>
+                    </button>
+
                     {/* Mobile Search Button */}
                     <button className="md:hidden p-2 hover:bg-white/10 rounded-xl smooth-transition text-muted-foreground hover:text-foreground">
                         <Search className="h-5 w-5" />
@@ -101,6 +134,19 @@ export default function Header() {
                             </div>
                         </button>
                     )}
+
+                    {/* Lock the site (clears the access cookie) */}
+                    <button
+                        onClick={async () => {
+                            await fetch('/api/access', { method: 'DELETE' });
+                            window.location.href = '/unlock';
+                        }}
+                        className="p-2 hover:bg-white/10 rounded-xl smooth-transition text-muted-foreground hover:text-foreground"
+                        aria-label="Lock site"
+                        title="Lock site"
+                    >
+                        <Lock className="h-5 w-5" />
+                    </button>
                 </div>
             </div>
         </header>

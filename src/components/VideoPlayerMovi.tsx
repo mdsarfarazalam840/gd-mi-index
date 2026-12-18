@@ -38,6 +38,7 @@ export default function VideoPlayerMovi() {
     const [fallbackAudioTracks, setFallbackAudioTracks] = useState<MediaTrack[]>([]);
     const [fallbackActiveAudioOrdinal, setFallbackActiveAudioOrdinal] = useState(0);
     const [switchingFallbackAudioOrdinal, setSwitchingFallbackAudioOrdinal] = useState<number | null>(null);
+    const [fallbackAudioProgress, setFallbackAudioProgress] = useState(0);
     const remuxedFallbackUrlRef = useRef<string | null>(null);
 
     const [subtitleTracks, setSubtitleTracks] = useState<SubtitleTrack[]>([]);
@@ -188,6 +189,7 @@ export default function VideoPlayerMovi() {
             setDuration(0);
             setAudioTracks([]);
             setFallbackAudioTracks([]);
+            setFallbackAudioProgress(0);
             setFallbackActiveAudioOrdinal(0);
             setSwitchingFallbackAudioOrdinal(null);
             setSubtitleTracks([]);
@@ -287,6 +289,7 @@ export default function VideoPlayerMovi() {
             video.removeEventListener('waiting', onWaiting);
             video.removeEventListener('playing', onPlaying);
             setFallbackAudioTracks([]);
+            setFallbackAudioProgress(0);
             if (remuxedFallbackUrlRef.current) {
                 URL.revokeObjectURL(remuxedFallbackUrlRef.current);
                 remuxedFallbackUrlRef.current = null;
@@ -532,10 +535,15 @@ export default function VideoPlayerMovi() {
         const wasPlaying = !video.paused;
         setSwitchingFallbackAudioOrdinal(ordinal);
         setAudioMenuOpen(false);
+        setFallbackAudioProgress(0);
 
         try {
             const { remuxWithAudioTrack } = await import('@/lib/audio-remux');
-            const { url } = await remuxWithAudioTrack(`/api/stream/${currentMediaFile.id}`, ordinal);
+            const { url } = await remuxWithAudioTrack(`/api/stream/${currentMediaFile.id}`, ordinal, {
+                // Weight fetch as the first 60% and convert as the last 40%, mirroring VideoPlayer.tsx.
+                onFetchProgress: (r) => setFallbackAudioProgress(r * 0.6),
+                onConvertProgress: (r) => setFallbackAudioProgress(0.6 + r * 0.4),
+            });
             const staleUrl = remuxedFallbackUrlRef.current;
             remuxedFallbackUrlRef.current = url;
             if (staleUrl) URL.revokeObjectURL(staleUrl);
@@ -555,9 +563,11 @@ export default function VideoPlayerMovi() {
             video.currentTime = resumeAt;
             if (wasPlaying) await video.play();
             setFallbackActiveAudioOrdinal(ordinal);
+            setFallbackAudioProgress(1);
         } catch (err) {
             console.error('Fallback audio-track switch failed:', err);
             setErrorMessage(err instanceof Error ? err.message : 'Could not switch the audio track.');
+            setFallbackAudioProgress(0);
         } finally {
             setSwitchingFallbackAudioOrdinal(null);
         }
@@ -698,7 +708,16 @@ export default function VideoPlayerMovi() {
                                                 className="w-full flex items-center justify-between px-4 py-2 hover:bg-white/10 disabled:opacity-60 disabled:cursor-wait transition-colors text-left text-white"
                                             >
                                                 <span className="truncate pr-2">{track.label}</span>
-                                                {isSwitching && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-blue-300" />}
+                                                {isSwitching && (
+                                                    <>
+                                                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-blue-300" />
+                                                        {fallbackAudioProgress > 0 && (
+                                                            <span className="text-[10px] text-white/70 tabular-nums ml-2">
+                                                                {Math.round(fallbackAudioProgress * 100)}%
+                                                            </span>
+                                                        )}
+                                                    </>
+                                                )}
                                                 {!isSwitching && fallbackActiveAudioOrdinal === track.ordinal && <Check className="h-4 w-4 shrink-0 text-emerald-400" />}
                                             </button>
                                         );
@@ -706,6 +725,12 @@ export default function VideoPlayerMovi() {
 
                                     {(useNativeFallback ? fallbackAudioTracks.length : audioTracks.length) === 0 && (
                                         <div className="px-4 py-2 text-white/50 text-[12px]">No audio tracks detected.</div>
+                                    )}
+
+                                    {switchingFallbackAudioOrdinal !== null && fallbackAudioProgress > 0 && fallbackAudioProgress < 1 && (
+                                        <div className="px-4 pt-2 text-[11px] text-white/50 tabular-nums">
+                                            Remuxing audio… {Math.round(fallbackAudioProgress * 100)}%
+                                        </div>
                                     )}
                                 </div>
                             )}

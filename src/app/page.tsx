@@ -4,17 +4,20 @@ import FileBrowser from '@/components/FileBrowser';
 import { driveClient } from '@/lib/google-drive';
 import { DriveFile } from '@/types';
 
+export const runtime = 'edge';
+
+// Render per request: the listing must be fresh, not baked at build time.
+export const dynamic = 'force-dynamic';
+
 export default async function HomePage() {
     let initialFiles: DriveFile[] = [];
 
     try {
-        // Walk all pages so the server render has the complete root listing.
-        let pageToken: string | undefined = undefined;
-        do {
-            const result = await driveClient.listFiles('root', pageToken, 1000);
-            initialFiles.push(...result.files);
-            pageToken = result.nextPageToken || undefined;
-        } while (pageToken);
+        // Fetch only the FIRST page for the server render. Walking every page
+        // here made TTFB scale with the size of the root folder; FileBrowser
+        // now completes the listing in the background after hydration.
+        const result = await driveClient.listFiles('root', undefined, 1000);
+        initialFiles = result.files;
     } catch (error) {
         console.error('Error server-rendering initial listing:', error);
     }

@@ -1,0 +1,35 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { ACCESS_COOKIE, accessGateEnabled, isValidAccessToken } from '@/lib/access';
+
+// Middleware runs on the edge runtime by default; no runtime export needed.
+
+// Gate every page and API route behind the access cookie when SITE_PASSWORD
+// is configured. Unset = open access (local dev).
+export async function middleware(request: NextRequest) {
+    if (!accessGateEnabled()) return NextResponse.next();
+
+    const { pathname } = request.nextUrl;
+
+    // The unlock page, the login endpoint and the liveness probe stay reachable.
+    if (pathname === '/unlock' || pathname === '/api/access' || pathname === '/api/health') {
+        return NextResponse.next();
+    }
+
+    const token = request.cookies.get(ACCESS_COOKIE)?.value;
+    if (await isValidAccessToken(token)) return NextResponse.next();
+
+    // API callers get a clean 401 instead of an HTML redirect.
+    if (pathname.startsWith('/api/')) {
+        return NextResponse.json({ success: false, error: 'Unauthorized', needsAccess: true }, { status: 401 });
+    }
+
+    const url = request.nextUrl.clone();
+    url.pathname = '/unlock';
+    url.searchParams.set('next', pathname);
+    return NextResponse.redirect(url);
+}
+
+export const config = {
+    // Skip Next internals and static assets; everything else is gated.
+    matcher: ['/((?!_next/static|_next/image|favicon.ico|libass/|subtitles-octopus).*)'],
+};

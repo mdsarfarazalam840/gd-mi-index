@@ -5,7 +5,8 @@ import { useUIStore } from '@/store/useUIStore';
 import { useEffect, useRef, useState } from 'react';
 import type { MediaTrack } from '@/lib/media-tracks';
 import videojs from 'video.js';
-// @ts-ignore
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment -- nested dist file ships without type declarations
+// @ts-expect-error
 import Player from 'video.js/dist/video-js';
 import '@/app/video-js.css';
 
@@ -358,6 +359,8 @@ export default function VideoPlayer() {
         setAudioState('working');
         setAudioProgress(0);
 
+        const previousOrdinal = activeAudioOrdinal;
+
         try {
             const { remuxWithAudioTrack } = await import('@/lib/audio-remux');
             const { url } = await remuxWithAudioTrack(
@@ -372,12 +375,16 @@ export default function VideoPlayer() {
 
             if (controller.signal.aborted) {
                 URL.revokeObjectURL(url);
+                setAudioState('idle');
+                setActiveAudioOrdinal(previousOrdinal);
                 return;
             }
 
             const player = playerRef.current;
             if (!player) {
                 URL.revokeObjectURL(url);
+                setAudioState('idle');
+                setActiveAudioOrdinal(previousOrdinal);
                 return;
             }
 
@@ -411,9 +418,14 @@ export default function VideoPlayer() {
             setAudioProgress(1);
             setAudioState('idle');
         } catch (err) {
-            if (controller.signal.aborted) return;
+            if (controller.signal.aborted) {
+                setAudioState('idle');
+                setActiveAudioOrdinal(previousOrdinal);
+                return;
+            }
             console.error('Audio remux failed:', err);
             setAudioState('error');
+            setActiveAudioOrdinal(previousOrdinal);
         } finally {
             if (audioAbortRef.current === controller) audioAbortRef.current = null;
         }

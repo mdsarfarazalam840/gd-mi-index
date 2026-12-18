@@ -1,12 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { driveClient } from '@/lib/google-drive';
+import { clientKey, rateLimit, tooManyRequests } from '@/lib/rate-limit';
 
 export const runtime = 'edge';
+
+const DOWNLOAD_LIMIT = 60; // requests per minute per IP
 
 export async function GET(
     request: NextRequest,
     { params }: { params: Promise<{ fileId: string }> }
 ) {
+    const { ok, retryAfter } = rateLimit(clientKey(request, 'download'), DOWNLOAD_LIMIT);
+    if (!ok) return tooManyRequests(retryAfter);
+
     try {
         const { fileId } = await params;
 

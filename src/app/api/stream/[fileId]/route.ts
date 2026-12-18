@@ -1,5 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { driveClient } from '@/lib/google-drive';
+import { clientKey, rateLimit, tooManyRequests } from '@/lib/rate-limit';
+
+// Edge runtime: byte-proxying is pure I/O, so the 10ms CPU limit is never hit
+// and next-on-pages can deploy every route.
+export const runtime = 'edge';
+
+// Generous per-IP cap: a seeking player makes bursts of Range requests.
+const STREAM_LIMIT = 600; // requests per minute per IP
 
 const EXTENSION_MIME_MAP: Record<string, string> = {
     mp4: 'video/mp4',
@@ -50,7 +58,9 @@ export async function HEAD(
         const headers = new Headers();
         headers.set('Content-Type', resolveMimeType(file.name, file.mimeType));
         headers.set('Accept-Ranges', 'bytes');
-        headers.set('Cache-Control', 'private, no-store');
+        // One Drive file id maps to immutable bytes: let the CDN answer
+        // metadata probes for a year instead of hitting this function.
+        headers.set('Cache-Control', 'public, max-age=3600, s-maxage=31536000, immutable');
         if (file.size) {
             headers.set('Content-Length', file.size);
         }
@@ -65,6 +75,9 @@ export async function GET(
     request: NextRequest,
     { params }: { params: Promise<{ fileId: string }> }
 ) {
+    const { ok, retryAfter } = rateLimit(clientKey(request, 'stream'), STREAM_LIMIT);
+    if (!ok) return tooManyRequests(retryAfter);
+
     try {
         const { fileId } = await params;
 
@@ -72,14 +85,17 @@ export async function GET(
             return new NextResponse('File ID is required', { status: 400 });
         }
 
-        const file = await driveClient.getFile(fileId);
+        const range = request.headers.get('range');
+
+        // Metadata and media bytes are independent Drive calls: run them in
+        // parallel so a cold seek pays one round trip, not two.
+        const [file, upstream] = await Promise.all([
+            driveClient.getFile(fileId),
+            driveClient.getFileStream(fileId, range || undefined),
+        ]);
         if (!file) {
             return new NextResponse('File not found', { status: 404 });
         }
-
-        const range = request.headers.get('range');
-
-        const upstream = await driveClient.getFileStream(fileId, range || undefined);
 
         if (!upstream.ok && upstream.status !== 206) {
             console.error('Upstream Drive error:', upstream.status);
@@ -89,7 +105,9 @@ export async function GET(
         const headers = new Headers();
         headers.set('Content-Type', resolveMimeType(file.name, file.mimeType));
         headers.set('Accept-Ranges', 'bytes');
-        headers.set('Cache-Control', 'private, no-store');
+        // Drive bytes never change for a given file id, so the CDN may keep
+        // them: repeat seeks and replays are served from the edge, not Drive.
+        headers.set('Cache-Control', 'public, max-age=3600, s-maxage=31536000, immutable');
         headers.set('Content-Encoding', 'identity');
 
         const contentRange = upstream.headers.get('content-range');
