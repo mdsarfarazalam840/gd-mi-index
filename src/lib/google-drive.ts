@@ -1,6 +1,5 @@
-import { google } from 'googleapis';
 import { DriveFile } from '@/types';
-import { getFileCategory, isFolder } from '@/utils/fileHelpers';
+import { getFileCategory } from '@/utils/fileHelpers';
 import { fileCache } from './cache';
 
 const SCOPES = [
@@ -8,53 +7,128 @@ const SCOPES = [
     'https://www.googleapis.com/auth/drive.metadata.readonly',
 ];
 
+const TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
+const AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
+const DRIVE_FILES_ENDPOINT = 'https://www.googleapis.com/drive/v3/files';
+
+const FILE_FIELDS = 'id, name, mimeType, size, modifiedTime, createdTime, thumbnailLink, iconLink, webViewLink, webContentLink, parents';
+
+/**
+ * Escape a user-supplied value for interpolation into a Drive `q` query.
+ * Drive query strings delimit literals with single quotes, so a raw `'`
+ * (or `\`) in the value would break out of the literal and let a caller
+ * inject arbitrary query clauses. Backslash must be escaped first.
+ */
+function escapeDriveQueryValue(value: string): string {
+    return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
 export class GoogleDriveClient {
-    private auth;
+    private accessToken: string | null = null;
+    private tokenExpiry: number = 0;
 
     constructor() {
-        this.auth = new google.auth.OAuth2(
-            process.env.GOOGLE_CLIENT_ID,
-            process.env.GOOGLE_CLIENT_SECRET,
-            process.env.GOOGLE_REDIRECT_URI || 'http://localhost:3000/api/auth/callback'
-        );
+        // Credentials are resolved lazily in getAccessToken(); nothing to do here.
+    }
 
-        // Set credentials if access token is available
-        const accessToken = process.env.GOOGLE_ACCESS_TOKEN;
+    private get redirectUri(): string {
+        return process.env.GOOGLE_REDIRECT_URI || 'http://localhost:3000/api/auth/callback';
+    }
+
+    /**
+     * Resolve a valid access token. Order: valid cached token ->
+     * refresh-token grant -> static GOOGLE_ACCESS_TOKEN env.
+     */
+    private async getAccessToken(): Promise<string> {
+        // Reuse cached token until it is about to expire
+        if (this.accessToken && Date.now() < this.tokenExpiry) {
+            return this.accessToken;
+        }
+
         const refreshToken = process.env.GOOGLE_REFRESH_TOKEN;
 
-        console.log('Google Drive Client Initialized with:', {
-            clientId: process.env.GOOGLE_CLIENT_ID ? 'Set' : 'Missing',
-            clientSecret: process.env.GOOGLE_CLIENT_SECRET ? 'Set' : 'Missing',
-            redirectUri: process.env.GOOGLE_REDIRECT_URI || 'Default',
-            accessToken: accessToken ? 'Set' : 'Missing',
-            refreshToken: refreshToken ? 'Set' : 'Missing',
-        });
-
-        if (accessToken || refreshToken) {
-            this.auth.setCredentials({
-                access_token: accessToken,
+        if (refreshToken) {
+            const body = new URLSearchParams({
+                grant_type: 'refresh_token',
+                client_id: process.env.GOOGLE_CLIENT_ID || '',
+                client_secret: process.env.GOOGLE_CLIENT_SECRET || '',
                 refresh_token: refreshToken,
             });
+
+            const response = await fetch(TOKEN_ENDPOINT, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body,
+            });
+
+            if (!response.ok) {
+                const text = await response.text();
+                console.error('Error refreshing access token:', response.status, text);
+                throw new Error('Failed to refresh Google access token');
+            }
+
+            const data = await response.json();
+            this.accessToken = data.access_token;
+            // Refresh ~60s early to avoid edge expiry races
+            const expiresIn = typeof data.expires_in === 'number' ? data.expires_in : 3600;
+            this.tokenExpiry = Date.now() + (expiresIn - 60) * 1000;
+            return this.accessToken as string;
         }
+
+        // Fall back to a directly-provided access token
+        const staticToken = process.env.GOOGLE_ACCESS_TOKEN;
+        if (staticToken) {
+            this.accessToken = staticToken;
+            this.tokenExpiry = Date.now() + 60 * 60 * 1000;
+            return staticToken;
+        }
+
+        throw new Error('No Google credentials available (refresh token or access token required)');
     }
 
     /**
      * Generate OAuth URL for user authorization
      */
     getAuthUrl(): string {
-        return this.auth.generateAuthUrl({
+        const params = new URLSearchParams({
+            client_id: process.env.GOOGLE_CLIENT_ID || '',
+            redirect_uri: this.redirectUri,
+            response_type: 'code',
             access_type: 'offline',
-            scope: SCOPES,
             prompt: 'consent',
+            scope: SCOPES.join(' '),
         });
+        return `${AUTH_ENDPOINT}?${params.toString()}`;
     }
 
     /**
      * Exchange authorization code for tokens
      */
     async getTokens(code: string) {
-        const { tokens } = await this.auth.getToken(code);
-        this.auth.setCredentials(tokens);
+        const body = new URLSearchParams({
+            grant_type: 'authorization_code',
+            code,
+            client_id: process.env.GOOGLE_CLIENT_ID || '',
+            client_secret: process.env.GOOGLE_CLIENT_SECRET || '',
+            redirect_uri: this.redirectUri,
+        });
+
+        const response = await fetch(TOKEN_ENDPOINT, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body,
+        });
+
+        if (!response.ok) {
+            const text = await response.text();
+            console.error('Error exchanging code for tokens:', response.status, text);
+            throw new Error('Failed to exchange authorization code');
+        }
+
+        const tokens = await response.json();
+        if (tokens.access_token) {
+            this.setAccessToken(tokens.access_token);
+        }
         return tokens;
     }
 
@@ -62,7 +136,29 @@ export class GoogleDriveClient {
      * Set access token
      */
     setAccessToken(token: string) {
-        this.auth.setCredentials({ access_token: token });
+        this.accessToken = token;
+        this.tokenExpiry = Date.now() + 60 * 60 * 1000;
+    }
+
+    /**
+     * Map a raw Drive REST file object to a DriveFile
+     */
+    private mapFile(file: any): DriveFile {
+        return {
+            id: file.id || '',
+            name: file.name || 'Untitled',
+            mimeType: file.mimeType || 'application/octet-stream',
+            size: file.size || undefined,
+            modifiedTime: file.modifiedTime || undefined,
+            createdTime: file.createdTime || undefined,
+            thumbnailLink: file.thumbnailLink || undefined,
+            iconLink: file.iconLink || undefined,
+            webViewLink: file.webViewLink || undefined,
+            webContentLink: file.webContentLink || undefined,
+            parents: file.parents || undefined,
+            isFolder: file.mimeType === 'application/vnd.google-apps.folder',
+            category: getFileCategory(file.mimeType || 'application/octet-stream'),
+        };
     }
 
     /**
@@ -81,39 +177,44 @@ export class GoogleDriveClient {
 
         try {
             console.log(`[API Call] Fetching files for ${cacheKey}`);
-            const drive = google.drive({ version: 'v3', auth: this.auth });
+            const token = await this.getAccessToken();
 
             const query = folderId && folderId !== 'root'
-                ? `'${folderId}' in parents and trashed = false`
+                ? `'${escapeDriveQueryValue(folderId)}' in parents and trashed = false`
                 : `'root' in parents and trashed = false`;
 
-            const response = await drive.files.list({
+            const params = new URLSearchParams({
                 q: query,
-                pageSize,
-                pageToken,
-                fields: 'nextPageToken, files(id, name, mimeType, size, modifiedTime, createdTime, thumbnailLink, iconLink, webViewLink, webContentLink, parents)',
+                pageSize: String(pageSize),
+                fields: `nextPageToken, files(${FILE_FIELDS})`,
                 orderBy: 'folder,name',
             });
+            if (pageToken) {
+                params.set('pageToken', pageToken);
+            }
 
-            const files = (response.data.files || []).map((file): DriveFile => ({
-                id: file.id || '',
-                name: file.name || 'Untitled',
-                mimeType: file.mimeType || 'application/octet-stream',
-                size: file.size || undefined,
-                modifiedTime: file.modifiedTime || undefined,
-                createdTime: file.createdTime || undefined,
-                thumbnailLink: file.thumbnailLink || undefined,
-                iconLink: file.iconLink || undefined,
-                webViewLink: file.webViewLink || undefined,
-                webContentLink: file.webContentLink || undefined,
-                parents: file.parents || undefined,
-                isFolder: file.mimeType === 'application/vnd.google-apps.folder',
-                category: getFileCategory(file.mimeType || 'application/octet-stream'),
-            }));
+            const response = await fetch(`${DRIVE_FILES_ENDPOINT}?${params.toString()}`, {
+                headers: { Authorization: `Bearer ${token}` },
+            });
+
+            if (!response.ok) {
+                const text = await response.text();
+                console.error('Error listing files details:', {
+                    status: response.status,
+                    body: text,
+                });
+                const err: any = new Error('Failed to list files from Google Drive');
+                err.code = response.status;
+                throw err;
+            }
+
+            const data = await response.json();
+
+            const files = (data.files || []).map((file: any) => this.mapFile(file));
 
             const result = {
                 files,
-                nextPageToken: response.data.nextPageToken,
+                nextPageToken: data.nextPageToken,
             };
 
             // Store in cache
@@ -136,32 +237,30 @@ export class GoogleDriveClient {
      */
     async searchFiles(query: string): Promise<DriveFile[]> {
         try {
-            const drive = google.drive({ version: 'v3', auth: this.auth });
+            const token = await this.getAccessToken();
 
-            const searchQuery = `name contains '${query}' and trashed = false`;
+            const searchQuery = `name contains '${escapeDriveQueryValue(query)}' and trashed = false`;
 
-            const response = await drive.files.list({
+            const params = new URLSearchParams({
                 q: searchQuery,
-                pageSize: 50,
-                fields: 'files(id, name, mimeType, size, modifiedTime, createdTime, thumbnailLink, iconLink, webViewLink, webContentLink, parents)',
+                pageSize: '50',
+                fields: `files(${FILE_FIELDS})`,
                 orderBy: 'name',
             });
 
-            const files = (response.data.files || []).map((file): DriveFile => ({
-                id: file.id || '',
-                name: file.name || 'Untitled',
-                mimeType: file.mimeType || 'application/octet-stream',
-                size: file.size || undefined,
-                modifiedTime: file.modifiedTime || undefined,
-                createdTime: file.createdTime || undefined,
-                thumbnailLink: file.thumbnailLink || undefined,
-                iconLink: file.iconLink || undefined,
-                webViewLink: file.webViewLink || undefined,
-                webContentLink: file.webContentLink || undefined,
-                parents: file.parents || undefined,
-                isFolder: file.mimeType === 'application/vnd.google-apps.folder',
-                category: getFileCategory(file.mimeType || 'application/octet-stream'),
-            }));
+            const response = await fetch(`${DRIVE_FILES_ENDPOINT}?${params.toString()}`, {
+                headers: { Authorization: `Bearer ${token}` },
+            });
+
+            if (!response.ok) {
+                const text = await response.text();
+                console.error('Error searching files:', response.status, text);
+                throw new Error('Failed to search files from Google Drive');
+            }
+
+            const data = await response.json();
+
+            const files = (data.files || []).map((file: any) => this.mapFile(file));
 
             return files;
         } catch (error) {
@@ -174,42 +273,36 @@ export class GoogleDriveClient {
      * Get file by ID
      */
     async getFile(fileId: string): Promise<DriveFile | null> {
-        try {
-            const drive = google.drive({ version: 'v3', auth: this.auth });
+        const cacheKey = `file_${fileId}`;
+        const cached = fileCache.get<DriveFile>(cacheKey);
+        if (cached) return cached;
 
-            const response = await drive.files.get({
-                fileId,
-                fields: 'id, name, mimeType, size, modifiedTime, createdTime, thumbnailLink, iconLink, webViewLink, webContentLink, parents',
+        try {
+            const token = await this.getAccessToken();
+
+            const params = new URLSearchParams({ fields: FILE_FIELDS });
+
+            const response = await fetch(`${DRIVE_FILES_ENDPOINT}/${fileId}?${params.toString()}`, {
+                headers: { Authorization: `Bearer ${token}` },
             });
 
-            const file = response.data;
+            if (!response.ok) {
+                console.error('Error getting file:', response.status);
+                return null;
+            }
 
-            return {
-                id: file.id || '',
-                name: file.name || 'Untitled',
-                mimeType: file.mimeType || 'application/octet-stream',
-                size: file.size || undefined,
-                modifiedTime: file.modifiedTime || undefined,
-                createdTime: file.createdTime || undefined,
-                thumbnailLink: file.thumbnailLink || undefined,
-                iconLink: file.iconLink || undefined,
-                webViewLink: file.webViewLink || undefined,
-                webContentLink: file.webContentLink || undefined,
-                parents: file.parents || undefined,
-                isFolder: file.mimeType === 'application/vnd.google-apps.folder',
-                category: getFileCategory(file.mimeType || 'application/octet-stream'),
-            };
+            const file = await response.json();
+            const mapped = this.mapFile(file);
+
+            if (mapped) {
+                fileCache.set(cacheKey, mapped, 300);
+            }
+
+            return mapped;
         } catch (error) {
             console.error('Error getting file:', error);
             return null;
         }
-    }
-
-    /**
-     * Get download URL for a file
-     */
-    getDownloadUrl(fileId: string): string {
-        return `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`;
     }
 
     /**
@@ -220,33 +313,27 @@ export class GoogleDriveClient {
     }
 
     /**
-     * Get file stream with range support
+     * Get file stream with range support.
+     * Returns the raw fetch Response from Google Drive — callers forward
+     * `response.body` (a Web ReadableStream) and pass through status/headers
+     * so 206/Content-Range/Accept-Ranges survive. Never buffers the body.
      */
-    async getFileStream(fileId: string, range?: string) {
-        try {
-            const drive = google.drive({ version: 'v3', auth: this.auth });
+    async getFileStream(fileId: string, range?: string): Promise<Response> {
+        const token = await this.getAccessToken();
 
-            const params: any = { fileId, alt: 'media' };
-
-            // Forward range header if present
-            const headers: any = {};
-            if (range) {
-                headers.Range = range;
-            }
-
-            const response = await drive.files.get(
-                params,
-                {
-                    responseType: 'stream',
-                    headers
-                }
-            );
-
-            return response;
-        } catch (error) {
-            console.error('Error getting file stream:', error);
-            throw error;
+        const headers: Record<string, string> = {
+            Authorization: `Bearer ${token}`,
+            'Accept-Encoding': 'identity',
+        };
+        if (range) {
+            headers.Range = range;
         }
+
+        const response = await fetch(`${DRIVE_FILES_ENDPOINT}/${fileId}?alt=media`, {
+            headers,
+        });
+
+        return response;
     }
 }
 

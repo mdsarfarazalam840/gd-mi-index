@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { driveClient } from '@/lib/google-drive';
 
+export const runtime = 'edge';
+
 /**
  * GET /api/auth/callback
  * Handles OAuth callback and exchanges code for tokens
@@ -17,14 +19,8 @@ export async function GET(request: NextRequest) {
         // Exchange code for tokens
         const tokens = await driveClient.getTokens(code);
 
-        // In a production app, you would save these tokens securely
-        // For now, we'll redirect back to the home page
-        console.log('Tokens received:', {
-            access_token: tokens.access_token ? 'present' : 'missing',
-            refresh_token: tokens.refresh_token ? 'present' : 'missing',
-        });
-
-        // Set the access token
+        // In a production app, you would persist these tokens securely.
+        // For now, we set the access token in memory and redirect home.
         if (tokens.access_token) {
             driveClient.setAccessToken(tokens.access_token);
         }

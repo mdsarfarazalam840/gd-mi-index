@@ -1,30 +1,37 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { driveClient } from '@/lib/google-drive';
 
+export const runtime = 'edge';
+
 export async function GET(request: NextRequest) {
     try {
         const searchParams = request.nextUrl.searchParams;
         const folderId = searchParams.get('folderId') || 'root';
-        const pageToken = searchParams.get('pageToken') || undefined;
 
-        console.log('API /files Request - Env Check:', {
-            hasClientId: !!process.env.GOOGLE_CLIENT_ID,
-            hasClientSecret: !!process.env.GOOGLE_CLIENT_SECRET,
-            hasRefreshToken: !!process.env.GOOGLE_REFRESH_TOKEN,
-            hasAccessToken: !!process.env.GOOGLE_ACCESS_TOKEN,
-        });
+        // Walk all Drive pages to get the complete folder listing.
+        // Client-side filtering and pagination over the full set ensures
+        // filters work from page 1 and the last page is known.
+        const allFiles = [];
+        let pageToken: string | undefined = undefined;
 
-        // User requested loading 10 files at a time
-        const pageSize = parseInt(searchParams.get('pageSize') || '10');
+        do {
+            const { files, nextPageToken } = await driveClient.listFiles(folderId, pageToken, 1000);
+            allFiles.push(...files);
+            pageToken = nextPageToken || undefined;
+        } while (pageToken);
 
-        const { files, nextPageToken } = await driveClient.listFiles(folderId, pageToken, pageSize);
-
-        return NextResponse.json({
-            success: true,
-            data: files,
-            nextPageToken,
-            count: files.length,
-        });
+        return NextResponse.json(
+            {
+                success: true,
+                data: allFiles,
+                count: allFiles.length,
+            },
+            {
+                headers: {
+                    'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
+                },
+            }
+        );
     } catch (error: any) {
         console.error('Error fetching files:', error);
 
