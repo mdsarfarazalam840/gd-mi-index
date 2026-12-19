@@ -16,6 +16,9 @@ env:
   NODE_VERSION: '22'
   WRANGLER_VERSION: '4'
   PAGES_PROJECT: gd-mi-index
+  # Production origin of the Pages project (the plain gd-mi-index.pages.dev
+  # name was taken, so Cloudflare assigned the -150 suffix).
+  PAGES_URL: https://gd-mi-index-150.pages.dev
   # Branch Cloudflare Pages treats as production for this project.
   PRODUCTION_BRANCH: master
 

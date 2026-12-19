@@ -34,8 +34,12 @@ if (missing.length > 0) {
 }
 
 const project = env.PAGES_PROJECT || 'gd-mi-index';
+// PAGES_URL is the project's production origin (the plain <project>.pages.dev
+// name was already taken, so Pages appended a suffix — see the project's
+// domains in the Cloudflare dashboard).
+const pagesUrl = env.PAGES_URL || 'https://' + project + '.pages.dev';
 const redirectKey = 'GOOGLE_REDIRECT_URI';
-secrets[redirectKey] = env[redirectKey] || 'https://' + project + '.pages.dev/api/auth/callback';
+secrets[redirectKey] = env[redirectKey] || pagesUrl + '/api/auth/callback';
 
 for (const key of OPTIONAL) {
     const value = env[key];
