@@ -11,7 +11,11 @@ const TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
 const AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
 const DRIVE_FILES_ENDPOINT = 'https://www.googleapis.com/drive/v3/files';
 
-const FILE_FIELDS = 'id, name, mimeType, size, modifiedTime, createdTime, thumbnailLink, iconLink, webViewLink, webContentLink, parents';
+// Only the fields the UI actually reads. Every extra field is serialised into
+// both the /api/files response and the server-rendered RSC payload, and the
+// Workers free plan gives a request just 10 ms of CPU. Dropped: createdTime,
+// iconLink, webViewLink, parents (unused in the app).
+const FILE_FIELDS = 'id, name, mimeType, size, modifiedTime, thumbnailLink, webContentLink';
 
 /**
  * Escape a user-supplied value for interpolation into a Drive `q` query.

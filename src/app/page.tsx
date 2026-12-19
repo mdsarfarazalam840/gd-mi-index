@@ -13,10 +13,13 @@ export default async function HomePage() {
     let initialFiles: DriveFile[] = [];
 
     try {
-        // Fetch only the FIRST page for the server render. Walking every page
-        // here made TTFB scale with the size of the root folder; FileBrowser
-        // now completes the listing in the background after hydration.
-        const result = await driveClient.listFiles('root', undefined, 1000);
+        // Only a small prefix is server-rendered. FileBrowser immediately
+        // refetches the complete listing from /api/files after hydration, so
+        // anything more here just costs CPU: the Workers free plan allows
+        // 10 ms per request and serialising ~600 Drive rows into the RSC
+        // payload measured 7-11 ms, which intermittently returned 503
+        // (error 1102, worker exceeded CPU limit).
+        const result = await driveClient.listFiles('root', undefined, 60);
         initialFiles = result.files;
     } catch (error) {
         console.error('Error server-rendering initial listing:', error);
