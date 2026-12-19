@@ -56,3 +56,6 @@ graphify*
 
 # downloaded build artifacts for inspection
 .tmp-artifact/
+
+# scratch files used during diagnosis
+.tmp-*
