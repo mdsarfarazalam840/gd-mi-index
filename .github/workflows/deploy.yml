@@ -5,9 +5,19 @@ on:
     branches: [master, Feat-new-ui-and-tech-specific]
   pull_request:
     branches: [master]
+  workflow_dispatch:
+
+# One deploy at a time per branch — a newer push supersedes a queued one.
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
-  NODE_VERSION: '20'
+  NODE_VERSION: '22'
+  WRANGLER_VERSION: '4'
+  PAGES_PROJECT: gd-mi-index
+  # Branch Cloudflare Pages treats as production for this project.
+  PRODUCTION_BRANCH: master
 
 # ═══════════════════════════════════════════════
 # Stage 1 — Build & Lint (single source of truth)
@@ -37,6 +47,11 @@ jobs:
         run: npm run lint -- --max-warnings=0
 
       - name: Build (next-on-pages)
+        # next.config.ts `headers()` is evaluated at BUILD time, so
+        # ALLOWED_ORIGIN has to be present here (not just at runtime) for the
+        # CORS header to be baked into the generated _headers file.
+        env:
+          ALLOWED_ORIGIN: ${{ secrets.ALLOWED_ORIGIN }}
         run: npx --yes @cloudflare/next-on-pages@1
 
       - name: Upload build output
@@ -49,7 +64,7 @@ jobs:
 
   # ═══════════════════════════════════════════════
   # Stage 2 — Deploy Preview (Dev)
-  # Triggers: develop branch push or PRs to main
+  # Triggers: feature branch push or PRs to master
   # ═══════════════════════════════════════════════
   deploy-preview:
     name: 🚀 Deploy Preview (Dev)
@@ -72,25 +87,65 @@ jobs:
           name: pages-build
           path: .vercel/output/static
 
+      - name: Ensure Pages project exists
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if npx --yes wrangler@$WRANGLER_VERSION pages project list | grep -q "$PAGES_PROJECT"; then
+            echo "✅ Pages project '$PAGES_PROJECT' already exists"
+          else
+            echo "🆕 Creating Pages project '$PAGES_PROJECT' (production branch: $PRODUCTION_BRANCH)"
+            npx --yes wrangler@$WRANGLER_VERSION pages project create "$PAGES_PROJECT" \
+              --production-branch="$PRODUCTION_BRANCH"
+          fi
+
+      # Runtime secrets the edge worker reads from `process.env`. They live in
+      # GitHub Secrets and are pushed to the Pages project here, because the
+      # build step does NOT inline them (only NEXT_PUBLIC_* vars are inlined).
+      - name: Sync runtime secrets to Cloudflare Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          GOOGLE_ACCESS_TOKEN: ${{ secrets.GOOGLE_ACCESS_TOKEN }}
+          GOOGLE_REDIRECT_URI: ${{ secrets.GOOGLE_REDIRECT_URI }}
+          SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          node scripts/sync-pages-secrets.mjs "$RUNNER_TEMP/pages-secrets.json"
+
+          for env_name in preview production; do
+            npx --yes wrangler@$WRANGLER_VERSION pages secret bulk "$RUNNER_TEMP/pages-secrets.json" \
+              --project-name "$PAGES_PROJECT" --env "$env_name"
+          done
+          echo "✅ Runtime secrets synced to the Pages project (preview + production)"
+
       - name: Deploy to Cloudflare Pages (Preview)
         id: deploy
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: ${{ env.WRANGLER_VERSION }}
+          gitHubToken: ${{ secrets.GITHUB_TOKEN }}
           # --commit-dirty=true: next-on-pages generates .vercel/ in the
           # checkout, so the worktree is never clean; wrangler refuses to
           # deploy a dirty worktree in CI without this flag.
-          command: pages deploy .vercel/output/static --project-name=gd-mi-index --branch=dev --commit-dirty=true
+          command: pages deploy .vercel/output/static --project-name=${{ env.PAGES_PROJECT }} --branch=dev --commit-dirty=true
 
       - name: Summary
         run: |
           echo "### 🚀 Preview Deployed" >> $GITHUB_STEP_SUMMARY
           echo "URL: ${{ steps.deploy.outputs.deployment-url }}" >> $GITHUB_STEP_SUMMARY
+          echo "Alias: ${{ steps.deploy.outputs.pages-deployment-alias-url }}" >> $GITHUB_STEP_SUMMARY
 
   # ═══════════════════════════════════════════════
   # Stage 3 — Deploy Production
-  # Triggers: main branch push (requires approval)
+  # Triggers: master branch push (requires approval)
   # ═══════════════════════════════════════════════
   deploy-production:
     name: 🌍 Deploy Production
@@ -113,15 +168,54 @@ jobs:
           name: pages-build
           path: .vercel/output/static
 
+      - name: Ensure Pages project exists
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if npx --yes wrangler@$WRANGLER_VERSION pages project list | grep -q "$PAGES_PROJECT"; then
+            echo "✅ Pages project '$PAGES_PROJECT' already exists"
+          else
+            echo "🆕 Creating Pages project '$PAGES_PROJECT' (production branch: $PRODUCTION_BRANCH)"
+            npx --yes wrangler@$WRANGLER_VERSION pages project create "$PAGES_PROJECT" \
+              --production-branch="$PRODUCTION_BRANCH"
+          fi
+
+      - name: Sync runtime secrets to Cloudflare Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          GOOGLE_ACCESS_TOKEN: ${{ secrets.GOOGLE_ACCESS_TOKEN }}
+          GOOGLE_REDIRECT_URI: ${{ secrets.GOOGLE_REDIRECT_URI }}
+          SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          node scripts/sync-pages-secrets.mjs "$RUNNER_TEMP/pages-secrets.json"
+
+          for env_name in preview production; do
+            npx --yes wrangler@$WRANGLER_VERSION pages secret bulk "$RUNNER_TEMP/pages-secrets.json" \
+              --project-name "$PAGES_PROJECT" --env "$env_name"
+          done
+          echo "✅ Runtime secrets synced to the Pages project (preview + production)"
+
       - name: Deploy to Cloudflare Pages (Production)
         id: deploy
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy .vercel/output/static --project-name=gd-mi-index --branch=main --commit-dirty=true
+          wranglerVersion: ${{ env.WRANGLER_VERSION }}
+          gitHubToken: ${{ secrets.GITHUB_TOKEN }}
+          # --branch must match the project's production branch (master), or
+          # Cloudflare treats the upload as a preview deployment.
+          command: pages deploy .vercel/output/static --project-name=${{ env.PAGES_PROJECT }} --branch=${{ env.PRODUCTION_BRANCH }} --commit-dirty=true
 
       - name: Summary
         run: |
           echo "### 🌍 Production Deployed" >> $GITHUB_STEP_SUMMARY
           echo "URL: ${{ steps.deploy.outputs.deployment-url }}" >> $GITHUB_STEP_SUMMARY
+          echo "Alias: ${{ steps.deploy.outputs.pages-deployment-alias-url }}" >> $GITHUB_STEP_SUMMARY
