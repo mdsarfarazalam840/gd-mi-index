@@ -63,7 +63,9 @@ const FileRow = memo(function FileRow({
             </td>
 
             <td className={`p-4 text-sm text-muted-foreground/80 ${viewMode === 'details' ? '' : 'hidden'}`}>
-                {file.modifiedTime ? formatDate(file.modifiedTime) : '-'}
+                {/* Rendered in the viewer's local timezone, which the server
+                    cannot know — keep the mismatch from tripping hydration. */}
+                <span suppressHydrationWarning>{file.modifiedTime ? formatDate(file.modifiedTime) : '-'}</span>
             </td>
 
             <td className="p-4">

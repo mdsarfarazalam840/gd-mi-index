@@ -98,7 +98,10 @@ export default memo(function FileCard({ file, onClick, onDownload, onPreview }: 
                 {file.modifiedTime && (
                     <div className="flex items-center gap-1 text-xs text-muted-foreground">
                         <Clock className="h-3 w-3" />
-                        <span>{formatRelativeDate(file.modifiedTime)}</span>
+                        {/* Relative time is computed against "now" on the server
+                            and again in the browser, so the two can differ by a
+                            minute at a boundary. */}
+                        <span suppressHydrationWarning>{formatRelativeDate(file.modifiedTime)}</span>
                     </div>
                 )}
             </div>

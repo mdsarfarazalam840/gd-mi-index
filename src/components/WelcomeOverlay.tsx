@@ -1,14 +1,13 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { usePathname } from 'next/navigation';
 
 // Key for session storage
 const WELCOME_KEY = 'gd_index_welcome_seen';
 
-// Check sessionStorage synchronously (safe because this is 'use client')
+// Reads sessionStorage; only ever called on the client (after mount).
 function hasSeenWelcome(): boolean {
-    if (typeof window === 'undefined') return false;
     try {
         return sessionStorage.getItem(WELCOME_KEY) === 'true';
     } catch {
@@ -18,10 +17,23 @@ function hasSeenWelcome(): boolean {
 
 export default function WelcomeOverlay({ children }: { children: React.ReactNode }) {
     const pathname = usePathname();
-    // Start as true (show welcome) unless session already seen
-    const [showWelcome, setShowWelcome] = useState(() => !hasSeenWelcome());
+    // The server has no sessionStorage, so the first client render MUST match
+    // the server HTML (children, no overlay). Anything session-dependent is
+    // decided in the effect below — deciding it in the initial state caused a
+    // React hydration mismatch (#418) on every visit after the first one.
+    const [mounted, setMounted] = useState(false);
+    const [showWelcome, setShowWelcome] = useState(false);
     const [isAnimatingOut, setIsAnimatingOut] = useState(false);
-    const [dismissed, setDismissed] = useState(() => hasSeenWelcome());
+    const [dismissed, setDismissed] = useState(false);
+
+    useEffect(() => {
+        setMounted(true);
+        if (hasSeenWelcome()) {
+            setDismissed(true);
+        } else {
+            setShowWelcome(true);
+        }
+    }, []);
 
     const handleOpenWorld = useCallback(() => {
         setIsAnimatingOut(true);
@@ -35,8 +47,9 @@ export default function WelcomeOverlay({ children }: { children: React.ReactNode
         }, 1500);
     }, []);
 
-    // Never cover the access screen, and skip once dismissed.
-    if (pathname === '/unlock' || (dismissed && !showWelcome)) {
+    // Never cover the access screen, stay out of the way before the
+    // client-only decision is made, and skip once dismissed.
+    if (!mounted || pathname === '/unlock' || (dismissed && !showWelcome)) {
         return <>{children}</>;
     }
 

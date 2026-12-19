@@ -7,6 +7,45 @@ import { MoviPlayer, Logger, LogLevel } from 'movi-player/player';
 import type { PlayerState, AudioTrack as MoviAudioTrack, SubtitleTrack } from 'movi-player/player';
 import type { MediaTrack } from '@/lib/media-tracks';
 
+// ── Playback-engine helpers ────────────────────────────────────────────────
+// The browser's own <video> element is the most reliable engine for whatever
+// it can decode natively (MP4/H.264/AAC, WebM). movi-player's WebCodecs +
+// FFmpeg-WASM path is only required for containers the element cannot open
+// (MKV, HEVC, AC3/E-AC3, …), so prefer native when the mime type allows it.
+function browserCanPlayNatively(mimeType: string | undefined): boolean {
+    if (typeof document === 'undefined' || !mimeType) return false;
+    try {
+        const verdict = document.createElement('video').canPlayType(mimeType);
+        return verdict === 'probably' || verdict === 'maybe';
+    } catch {
+        return false;
+    }
+}
+
+// Whether to start on the native <video> element for this file.
+//
+// Matroska stays on movi-player even though Chrome reports the container as
+// playable ("maybe"): the native element cannot see the file's multiple audio
+// tracks or embedded subtitles — the whole reason this player exists — and it
+// plays codecs it cannot decode as silence instead of raising an error.
+function prefersNativeEngine(file: { name?: string; mimeType?: string } | null | undefined): boolean {
+    if (!file) return false;
+    const name = (file.name || '').toLowerCase();
+    const mime = (file.mimeType || '').toLowerCase();
+    if (mime.includes('matroska') || name.endsWith('.mkv')) return false;
+    return browserCanPlayNatively(mime);
+}
+
+// Emscripten's Asyncify runtime throws one of these when a rewind fails — in
+// practice a `seek()` racing an in-flight range read. The WASM instance is
+// unusable afterwards, so the only recovery is a fresh player or another engine.
+function isEngineCrash(error: unknown): boolean {
+    const message = typeof error === 'string'
+        ? error
+        : (error as { message?: string } | null)?.message ?? '';
+    return /memory access out of bounds|table index is out of bounds|unreachable|Aborted\(|RuntimeError/i.test(message);
+}
+
 export default function VideoPlayerMovi() {
     const { videoPlayerOpen, setVideoPlayerOpen, currentMediaFile } = useUIStore();
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -27,7 +66,17 @@ export default function VideoPlayerMovi() {
     const [isMuted, setIsMuted] = useState(false);
     const [showControls, setShowControls] = useState(true);
     const controlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const [useNativeFallback, setUseNativeFallback] = useState(false);
+    // Start on the engine that actually fits the file: native <video> when the
+    // browser can decode the container, movi-player only when it cannot.
+    const [useNativeFallback, setUseNativeFallback] = useState(() => prefersNativeEngine(currentMediaFile));
+    // Bumped to rebuild the MOVI player after its WASM instance crashed.
+    const [playerNonce, setPlayerNonce] = useState(0);
+    const currentTimeRef = useRef(0);
+    const seekingRef = useRef(false);
+    const pendingSeekRef = useRef<number | null>(null);
+    const nativeToMoviRef = useRef(false);
+    const moviToNativeRef = useRef(false);
+    const recoveryRef = useRef({ attempts: 0, resumeAt: 0, wasPlaying: false });
 
     const [audioTracks, setAudioTracks] = useState<MoviAudioTrack[]>([]);
     const [activeAudioTrackId, setActiveAudioTrackId] = useState<number | null>(null);
@@ -59,6 +108,84 @@ export default function VideoPlayerMovi() {
         scheduleHideControls();
     }, [scheduleHideControls]);
 
+    // Fresh state per file: crash budget, resume position, seek queue.
+    useEffect(() => {
+        if (!videoPlayerOpen || !currentMediaFile) return;
+        recoveryRef.current = { attempts: 0, resumeAt: 0, wasPlaying: false };
+        seekingRef.current = false;
+        pendingSeekRef.current = null;
+        currentTimeRef.current = 0;
+        nativeToMoviRef.current = false;
+        moviToNativeRef.current = false;
+    }, [videoPlayerOpen, currentMediaFile]);
+
+    /**
+     * A crashed FFmpeg-WASM instance cannot be reused. Rebuild the player and
+     * resume where the viewer was; after repeated crashes on the same file hand
+     * the media to the native <video> engine instead of failing outright.
+     */
+    const recoverFromEngineCrash = useCallback((error: unknown, origin: string) => {
+        const player = playerRef.current;
+        const at = player?.getCurrentTime?.() ?? currentTimeRef.current;
+        const wasPlaying = player?.getState?.() === 'playing';
+        const attempt = (recoveryRef.current.attempts += 1);
+        recoveryRef.current.resumeAt = Number.isFinite(at) && at > 0 ? at : 0;
+        recoveryRef.current.wasPlaying = wasPlaying;
+        console.warn(`movi-player engine failure during ${origin} (attempt ${attempt}):`, error);
+
+        if (attempt <= 2) {
+            setPlayerState('loading');
+            setPlayerNonce((nonce) => nonce + 1);
+            return;
+        }
+        if (!moviToNativeRef.current) {
+            moviToNativeRef.current = true;
+            console.warn('movi-player failed repeatedly — switching to the native video element');
+            setErrorMessage(null);
+            setUseNativeFallback(true);
+            return;
+        }
+        setErrorMessage('Playback engine crashed. Please reopen the video or download the file.');
+    }, []);
+
+    /**
+     * One seek at a time. Rapid clicks / held arrow keys used to fire several
+     * overlapping demuxer rewinds, which is exactly the race that corrupts the
+     * WASM instance; bursts are coalesced to the latest target.
+     */
+    const performSeek = useCallback(async (target: number) => {
+        if (!Number.isFinite(target)) return;
+        if (seekingRef.current) {
+            pendingSeekRef.current = target;
+            return;
+        }
+        seekingRef.current = true;
+        let next: number | null = target;
+        try {
+            while (next !== null) {
+                const player = playerRef.current;
+                if (!player) break;
+                const duration = player.getDuration();
+                const upper = Number.isFinite(duration) && duration > 1 ? duration - 1 : target;
+                const clamped = Math.max(0, Math.min(next, upper));
+                pendingSeekRef.current = null;
+                try {
+                    await player.seek(clamped);
+                } catch (error) {
+                    if (isEngineCrash(error)) {
+                        recoverFromEngineCrash(error, 'seek');
+                        break;
+                    }
+                    console.warn('seek failed:', error);
+                }
+                next = pendingSeekRef.current;
+            }
+        } finally {
+            seekingRef.current = false;
+            pendingSeekRef.current = null;
+        }
+    }, [recoverFromEngineCrash]);
+
     useEffect(() => {
         if (!videoPlayerOpen || !currentMediaFile || !canvasRef.current) return;
         if (useNativeFallback) return;
@@ -88,6 +215,17 @@ export default function VideoPlayerMovi() {
             player.setSubtitleOverlay(subtitleOverlayRef.current);
         }
 
+        // A crashed WASM instance can also reject one of the library's internal
+        // promises instead of emitting `error`; catch that path too so it does
+        // not surface as an uncaught error and playback recovers either way.
+        const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+            if (playerRef.current !== player) return;
+            if (!isEngineCrash(event.reason)) return;
+            event.preventDefault();
+            recoverFromEngineCrash(event.reason, 'unhandledrejection');
+        };
+        window.addEventListener('unhandledrejection', onUnhandledRejection);
+
         player.on('stateChange', (state) => {
             setPlayerState(state);
             if (state === 'playing') {
@@ -98,9 +236,17 @@ export default function VideoPlayerMovi() {
         });
 
         player.on('timeUpdate', (time) => {
+            currentTimeRef.current = time;
             setCurrentTime(time);
-            if (currentMediaFile) {
+            if (currentMediaFile && time > 0) {
                 localStorage.setItem(`vid_progress_${currentMediaFile.id}`, time.toString());
+            }
+            // Sustained playback after a rebuild clears the crash budget so a
+            // later hiccup gets the same recovery instead of giving up early.
+            // A crash loop that never gets 20s past the resume point keeps the
+            // budget spent and lands on the native fallback.
+            if (recoveryRef.current.attempts > 0 && time > recoveryRef.current.resumeAt + 20) {
+                recoveryRef.current.attempts = 0;
             }
         });
 
@@ -122,6 +268,10 @@ export default function VideoPlayerMovi() {
 
         player.on('error', (err) => {
             console.error('Player error:', err);
+            if (isEngineCrash(err)) {
+                recoverFromEngineCrash(err, 'player-error');
+                return;
+            }
             const msg = err?.message || '';
             if (msg.includes('Failed to open media') || msg.includes('corrupted') || msg.includes('unsupported')) {
                 return;
@@ -138,6 +288,7 @@ export default function VideoPlayerMovi() {
         (async () => {
             try {
                 await player.load();
+                if (playerRef.current !== player) return;
 
                 const audio = player.getAudioTracks();
                 const subs = player.getSubtitleTracks();
@@ -149,11 +300,26 @@ export default function VideoPlayerMovi() {
                     setActiveAudioTrackId(audio[0].id);
                 }
 
+                // Resume where the crashed instance left off, otherwise from the
+                // saved progress. Clamp to the real duration: a stale progress
+                // value past the end used to hand the demuxer an invalid offset.
                 const savedTime = localStorage.getItem(`vid_progress_${currentMediaFile.id}`);
-                if (savedTime) {
-                    const time = parseFloat(savedTime);
-                    if (time > 1) {
-                        await player.seek(time);
+                const total = player.getDuration();
+                let resumeAt = recoveryRef.current.resumeAt || (savedTime ? parseFloat(savedTime) : 0);
+                if (!Number.isFinite(resumeAt) || resumeAt < 1) resumeAt = 0;
+                if (resumeAt > 0 && Number.isFinite(total) && total > 1 && resumeAt > total - 5) resumeAt = 0;
+                if (resumeAt > 0) {
+                    await performSeek(resumeAt);
+                }
+
+                // After a crash rebuild, keep playing if the viewer was playing.
+                // Autoplay policy may refuse without a gesture — then the next
+                // click starts it and audio comes back as usual.
+                if (recoveryRef.current.attempts > 0 && recoveryRef.current.wasPlaying && playerRef.current === player) {
+                    try {
+                        await player.play();
+                    } catch {
+                        /* needs a user gesture */
                     }
                 }
 
@@ -167,10 +333,19 @@ export default function VideoPlayerMovi() {
                 // every file/codec.
             } catch (err: any) {
                 console.error('Player load failed:', err);
+                if (isEngineCrash(err)) {
+                    recoverFromEngineCrash(err, 'load');
+                    return;
+                }
                 const msg = err?.message || '';
                 if (msg.includes('Failed to open media') || msg.includes('corrupted') || msg.includes('unsupported')) {
                     console.warn('MoviPlayer failed, falling back to native video element');
-                    player.destroy();
+                    moviToNativeRef.current = true;
+                    try {
+                        player.destroy();
+                    } catch {
+                        /* instance already dead */
+                    }
                     playerRef.current = null;
                     setErrorMessage(null);
                     setUseNativeFallback(true);
@@ -181,7 +356,13 @@ export default function VideoPlayerMovi() {
         })();
 
         return () => {
-            player.destroy();
+            window.removeEventListener('unhandledrejection', onUnhandledRejection);
+            try {
+                player.destroy();
+            } catch (err) {
+                // Destroying a crashed WASM instance can throw; nothing to clean up.
+                console.warn('player.destroy failed:', err);
+            }
             playerRef.current = null;
             activeAudioTrackIdRef.current = null;
             setPlayerState('idle');
@@ -200,7 +381,7 @@ export default function VideoPlayerMovi() {
             setSubMenuOpen(false);
             setErrorMessage(null);
         };
-    }, [videoPlayerOpen, currentMediaFile, scheduleHideControls, useNativeFallback]);
+    }, [videoPlayerOpen, currentMediaFile, playerNonce, scheduleHideControls, useNativeFallback, performSeek, recoverFromEngineCrash]);
 
     useEffect(() => {
         if (!videoPlayerOpen) {
@@ -244,6 +425,16 @@ export default function VideoPlayerMovi() {
             localStorage.removeItem(`vid_progress_${currentMediaFile.id}`);
         };
         const onError = () => {
+            // The element rejected the file (e.g. HEVC inside an MP4). Hand it
+            // to the MOVI engine once before showing an error.
+            if (!nativeToMoviRef.current && !moviToNativeRef.current) {
+                nativeToMoviRef.current = true;
+                console.warn('Native <video> cannot decode this file, switching to movi-player');
+                setErrorMessage(null);
+                setPlayerState('idle');
+                setUseNativeFallback(false);
+                return;
+            }
             setErrorMessage('This video format is not supported by your browser. Try downloading the file instead.');
             setPlayerState('error');
         };
@@ -333,7 +524,7 @@ export default function VideoPlayerMovi() {
                         if (video) video.currentTime = Math.max(0, video.currentTime - 10);
                     } else {
                         const player = playerRef.current;
-                        if (player) player.seek(Math.max(0, player.getCurrentTime() - 10));
+                        if (player) void performSeek(Math.max(0, player.getCurrentTime() - 10));
                     }
                     showControlsTemporarily();
                     break;
@@ -344,7 +535,7 @@ export default function VideoPlayerMovi() {
                         if (video) video.currentTime = Math.min(video.duration || 0, video.currentTime + 10);
                     } else {
                         const player = playerRef.current;
-                        if (player) player.seek(Math.min(player.getDuration(), player.getCurrentTime() + 10));
+                        if (player) void performSeek(Math.min(player.getDuration(), player.getCurrentTime() + 10));
                     }
                     showControlsTemporarily();
                     break;
@@ -381,7 +572,7 @@ export default function VideoPlayerMovi() {
 
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [videoPlayerOpen, showControlsTemporarily, useNativeFallback]);
+    }, [videoPlayerOpen, showControlsTemporarily, useNativeFallback, performSeek]);
 
     if (!videoPlayerOpen || !currentMediaFile) return null;
 
@@ -469,7 +660,7 @@ export default function VideoPlayerMovi() {
         } else {
             const player = playerRef.current;
             if (!player) return;
-            player.seek(ratio * duration);
+            void performSeek(ratio * duration);
         }
         showControlsTemporarily();
     };
@@ -505,7 +696,7 @@ export default function VideoPlayerMovi() {
             // decoder setup is async. Yield once so that setup can replace the
             // decoder before seek() flushes and primes it with new-track data.
             await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
-            await player.seek(resumeAt);
+            await performSeek(resumeAt);
             if (wasPlaying) await player.play();
 
             activeAudioTrackIdRef.current = trackId;
@@ -844,14 +1035,14 @@ export default function VideoPlayerMovi() {
                         </button>
 
                         <button
-                            onClick={() => { playerRef.current?.seek(Math.max(0, currentTime - 10)); showControlsTemporarily(); }}
+                            onClick={() => { if (playerRef.current) void performSeek(Math.max(0, currentTime - 10)); showControlsTemporarily(); }}
                             className="text-white hover:text-white/80 transition-colors"
                             title="Back 10s"
                         >
                             <SkipBack className="h-5 w-5" />
                         </button>
                         <button
-                            onClick={() => { playerRef.current?.seek(Math.min(duration, currentTime + 10)); showControlsTemporarily(); }}
+                            onClick={() => { if (playerRef.current) void performSeek(Math.min(duration, currentTime + 10)); showControlsTemporarily(); }}
                             className="text-white hover:text-white/80 transition-colors"
                             title="Forward 10s"
                         >

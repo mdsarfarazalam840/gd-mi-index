@@ -1,5 +1,24 @@
 # Movi Player Integration Plan
 
+## Current behaviour (shipped)
+
+- **Engine choice** (`src/components/VideoPlayerMovi.tsx`): the native `<video>`
+  element is used whenever the browser can decode the container — that means
+  MP4/WebM play with the browser's own hardware pipeline (seeking, audio, no
+  WASM). Matroska (`.mkv`) always goes to movi-player, because the native
+  element cannot see the file's multiple audio tracks or embedded subtitles and
+  silently plays unsupported codecs as silence. If the native element rejects a
+  file (e.g. HEVC inside MP4), the player automatically hands it to movi-player.
+- **Crash recovery**: the FFmpeg-WASM demuxer runs through Emscripten's Asyncify
+  runtime, which can corrupt its instance when a seek races an in-flight range
+  read (`RuntimeError: memory access out of bounds` in `doRewind`). Seeks are
+  serialised and coalesced to one at a time, and if the engine still crashes the
+  component rebuilds the player at the same position (up to twice). If it keeps
+  crashing without 20s of healthy playback, playback falls back to the native
+  `<video>` element instead of showing an error.
+- **Resume**: saved progress is clamped to the file's real duration before it is
+  used, so a stale value can no longer hand the demuxer an out-of-range offset.
+
 ## Why This Solves the Problem
 
 Your test file: `Athiradi.2026.1080p.10bit...DDP5.1.x265.HEVC...mkv` (4.16 GB)
