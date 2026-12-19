@@ -208,13 +208,32 @@ export class GoogleDriveClient {
                 throw err;
             }
 
-            const data = await response.json();
+            // Read the body once as text. `response.json()` on a Response whose
+            // stream is already held by another reader throws "This ReadableStream
+            // is currently locked to a reader" — logging that path separately makes
+            // the failure diagnosable instead of a generic "Failed to list files".
+            let text: string;
+            try {
+                text = await response.text();
+            } catch (readError: any) {
+                console.error('listFiles: could not read Drive response body', {
+                    status: response.status,
+                    contentType: response.headers.get('content-type'),
+                    contentEncoding: response.headers.get('content-encoding'),
+                    bodyUsed: response.bodyUsed,
+                    message: readError?.message,
+                    stack: readError?.stack,
+                });
+                throw readError;
+            }
+
+            const data = JSON.parse(text);
 
             const files = (data.files || []).map((file: any) => this.mapFile(file));
 
             const result = {
                 files,
-                nextPageToken: data.nextPageToken,
+                nextPageToken: (data.nextPageToken as string | undefined) ?? null,
             };
 
             // Store in cache
