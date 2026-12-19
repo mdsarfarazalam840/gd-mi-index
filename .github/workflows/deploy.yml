@@ -140,6 +140,19 @@ jobs:
           # deploy a dirty worktree in CI without this flag.
           command: pages deploy .vercel/output/static --project-name=${{ env.PAGES_PROJECT }} --branch=dev --commit-dirty=true
 
+      - name: Smoke test deployment
+        run: |
+          set -euo pipefail
+          URL="${{ steps.deploy.outputs.deployment-url }}"
+          if [ -z "$URL" ]; then URL="https://dev.${{ env.PAGES_PROJECT }}-150.pages.dev"; fi
+          for attempt in 1 2 3; do
+            echo "Smoke test attempt $attempt against $URL"
+            if node scripts/smoke-test.mjs "$URL"; then exit 0; fi
+            sleep 10
+          done
+          echo "❌ Smoke test failed after 3 attempts"
+          exit 1
+
       - name: Summary
         run: |
           echo "### 🚀 Preview Deployed" >> $GITHUB_STEP_SUMMARY
@@ -216,6 +229,19 @@ jobs:
           # --branch must match the project's production branch (master), or
           # Cloudflare treats the upload as a preview deployment.
           command: pages deploy .vercel/output/static --project-name=${{ env.PAGES_PROJECT }} --branch=${{ env.PRODUCTION_BRANCH }} --commit-dirty=true
+
+      - name: Smoke test deployment
+        run: |
+          set -euo pipefail
+          URL="${{ steps.deploy.outputs.deployment-url }}"
+          if [ -z "$URL" ]; then URL="${{ env.PAGES_URL }}"; fi
+          for attempt in 1 2 3; do
+            echo "Smoke test attempt $attempt against $URL"
+            if node scripts/smoke-test.mjs "$URL"; then exit 0; fi
+            sleep 10
+          done
+          echo "❌ Smoke test failed after 3 attempts"
+          exit 1
 
       - name: Summary
         run: |

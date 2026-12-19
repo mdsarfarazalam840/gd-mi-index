@@ -10,6 +10,7 @@
         "prebuild": "node scripts/copy-libass.mjs",
         "start": "next start",
         "lint": "next lint",
+        "smoke": "node scripts/smoke-test.mjs",
         "postinstall": "node scripts/copy-libass.mjs"
     },
     "dependencies": {
@@ -21,7 +22,7 @@
         "hls.js": "^1.6.16",
         "libass-wasm": "^4.1.0",
         "lucide-react": "^0.344.0",
-        "movi-player": "^0.3.5",
+        "movi-player": "^0.4.1",
         "next": "15.1.0",
         "next-themes": "^0.3.0",
         "react": "^18.3.1",
