@@ -15,7 +15,7 @@ const nextConfig: NextConfig = {
         ],
         formats: ['image/avif', 'image/webp'],
     },
-    webpack: (config, { isServer }) => {
+    webpack: (config, { isServer, dev }) => {
         if (!isServer) {
             config.resolve = config.resolve || {};
             config.resolve.fallback = {
@@ -23,6 +23,46 @@ const nextConfig: NextConfig = {
                 fs: false,
                 path: false,
                 crypto: false,
+            };
+        }
+        // movi-player embeds a wasm binary as a JS string containing raw bytes
+        // (backticks, `\0` sequences). SWC's minifier re-encodes that string as
+        // a template literal, which is a syntax error in the browser ("Octal
+        // escape sequences are not allowed in template strings") and breaks
+        // playback with a ChunkLoadError. Swap the JS minimizer for Terser,
+        // which keeps the string a plain quoted literal. CSS stays minified.
+        // Next's minimizer array is [JS (SWC), CSS (PostCSS)].
+        if (!dev && !isServer && Array.isArray(config.optimization?.minimizer)) {
+            const terser = require('next/dist/compiled/terser');
+            const minimizers = config.optimization.minimizer;
+            minimizers[0] = (compiler: any) => {
+                compiler.hooks.compilation.tap('TerserMinimizer', (compilation: any) => {
+                    const { Compilation, sources } = compiler.webpack;
+                    compilation.hooks.processAssets.tap(
+                        {
+                            name: 'TerserMinimizer',
+                            stage: Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE,
+                        },
+                        async () => {
+                            await Promise.all(
+                                Object.keys(compilation.assets)
+                                    .filter((name) => name.endsWith('.js'))
+                                    .map(async (name) => {
+                                        const asset = compilation.assets[name];
+                                        const code = asset.source().toString();
+                                        const result = await terser.minify(code, {
+                                            compress: true,
+                                            mangle: true,
+                                            format: { comments: false },
+                                        });
+                                        if (result.code) {
+                                            compilation.updateAsset(name, new sources.RawSource(result.code));
+                                        }
+                                    })
+                            );
+                        }
+                    );
+                });
             };
         }
         config.module = config.module || { rules: [] };
