@@ -87,23 +87,29 @@ export async function GET(
 
         const range = request.headers.get('range');
 
-        // Metadata and media bytes are independent Drive calls: run them in
-        // parallel so a cold seek pays one round trip, not two.
-        const [file, upstream] = await Promise.all([
-            driveClient.getFile(fileId),
-            driveClient.getFileStream(fileId, range || undefined),
-        ]);
-        if (!file) {
-            return new NextResponse('File not found', { status: 404 });
-        }
+        // Start the byte fetch immediately. The file metadata call is no longer
+        // on the critical path: Drive's content response already carries the
+        // Content-Type, Content-Length and (for ranges) Content-Range. Range
+        // requests happen in bursts while seeking, so saving that extra Google
+        // round trip per request is what makes seeking feel instant.
+        const upstream = await driveClient.getFileStream(fileId, range || undefined);
 
         if (!upstream.ok && upstream.status !== 206) {
             console.error('Upstream Drive error:', upstream.status);
             return new NextResponse('Upstream error', { status: upstream.status >= 500 ? 502 : upstream.status });
         }
 
+        let contentType = upstream.headers.get('content-type') || '';
+        if (!contentType.startsWith('video/')) {
+            // Drive answers with application/octet-stream for some files: fall
+            // back to the metadata (cached in this isolate / edge) to resolve
+            // the real type from the file name.
+            const file = await driveClient.getFile(fileId);
+            contentType = resolveMimeType(file?.name || '', file?.mimeType || contentType);
+        }
+
         const headers = new Headers();
-        headers.set('Content-Type', resolveMimeType(file.name, file.mimeType));
+        headers.set('Content-Type', contentType);
         headers.set('Accept-Ranges', 'bytes');
         // Drive bytes never change for a given file id, so the CDN may keep
         // them: repeat seeks and replays are served from the edge, not Drive.
@@ -115,13 +121,14 @@ export async function GET(
             headers.set('Content-Range', contentRange);
         }
 
-        if (upstream.status === 206 && contentRange) {
+        const upstreamLength = upstream.headers.get('content-length');
+        if (upstreamLength) {
+            headers.set('Content-Length', upstreamLength);
+        } else if (upstream.status === 206 && contentRange) {
             const match = contentRange.match(/bytes\s+(\d+)-(\d+)\//);
             if (match) {
                 headers.set('Content-Length', String(parseInt(match[2]) - parseInt(match[1]) + 1));
             }
-        } else if (!range && file.size) {
-            headers.set('Content-Length', file.size);
         }
 
         const status = range && upstream.status === 206 ? 206 : (upstream.status === 200 ? 200 : upstream.status);

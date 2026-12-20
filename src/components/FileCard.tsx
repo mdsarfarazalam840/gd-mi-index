@@ -36,6 +36,11 @@ export default memo(function FileCard({ file, onClick, onDownload, onPreview, wa
         <div
             className="group relative glass-panel rounded-xl overflow-hidden hover:border-primary/30 card-hover cursor-pointer"
             onClick={onClick}
+            // Read by the client-only MediaWarmer (hover prefetch): keeps the
+            // warming code out of the server/edge bundle.
+            data-warm-id={file.id}
+            data-warm-name={file.name}
+            data-warm-mime={file.mimeType}
         >
             {/* Thumbnail/Icon */}
             <div className="relative aspect-video bg-white/[0.02] group-hover:bg-white/[0.04] smooth-transition flex items-center justify-center overflow-hidden">

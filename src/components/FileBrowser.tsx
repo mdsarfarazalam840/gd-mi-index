@@ -44,6 +44,8 @@ const VideoPlayer = dynamic(() => import('@/components/VideoPlayerMovi'), { ssr:
 const FramexPlayer = dynamic(() => import('@/components/FramexPlayer'), { ssr: false });
 const FramexBrowser = dynamic(() => import('@/components/FramexBrowser'), { ssr: false });
 const FramexDeepLink = dynamic(() => import('@/components/FramexDeepLink'), { ssr: false });
+// Client-only: warms the player chunk and, on card hover, the movi engine.
+const MediaWarmer = dynamic(() => import('@/components/MediaWarmer'), { ssr: false });
 
 const PAGE_SIZE = 50;
 
@@ -368,6 +370,7 @@ export default function FileBrowser({ initialFiles }: FileBrowserProps) {
             {(framexBrowserOpen || framexRequest) && <FramexBrowser />}
             {framexRequest && <FramexPlayer />}
             <FramexDeepLink />
+            <MediaWarmer />
         </>
     );
 }

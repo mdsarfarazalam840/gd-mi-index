@@ -30,6 +30,8 @@ function escapeDriveQueryValue(value: string): string {
 export class GoogleDriveClient {
     private accessToken: string | null = null;
     private tokenExpiry: number = 0;
+    /** In-flight token exchange, shared by concurrent requests on a cold isolate. */
+    private tokenPromise: Promise<string> | null = null;
 
     constructor() {
         // Credentials are resolved lazily in getAccessToken(); nothing to do here.
@@ -48,6 +50,18 @@ export class GoogleDriveClient {
         if (this.accessToken && Date.now() < this.tokenExpiry) {
             return this.accessToken;
         }
+        // A player opens with a burst of parallel range requests. Without this
+        // they would each start their own refresh-token exchange on a cold
+        // isolate; share one instead.
+        if (!this.tokenPromise) {
+            this.tokenPromise = this.fetchAccessToken().finally(() => {
+                this.tokenPromise = null;
+            });
+        }
+        return this.tokenPromise;
+    }
+
+    private async fetchAccessToken(): Promise<string> {
 
         const refreshToken = process.env.GOOGLE_REFRESH_TOKEN;
 
@@ -234,6 +248,12 @@ export class GoogleDriveClient {
             const data = JSON.parse(text);
 
             const files = (data.files || []).map((file: any) => this.mapFile(file));
+
+            // Seed the per-file cache too, so a /api/stream hit for any listed
+            // file in this isolate skips the separate metadata call.
+            for (const file of files) {
+                fileCache.set(`file_${file.id}`, file, 300);
+            }
 
             const result = {
                 files,
