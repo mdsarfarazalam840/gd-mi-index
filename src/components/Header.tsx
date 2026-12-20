@@ -95,8 +95,16 @@ export default function Header() {
                             placeholder="Search files and folders..."
                             value={inputValue}
                             onChange={handleSearch}
-                            className="w-full h-10 pl-11 pr-4 rounded-full border border-white/10 bg-white/5 text-sm focus:outline-none focus:ring-1 focus:ring-primary/50 focus:border-primary/50 smooth-transition placeholder:text-muted-foreground/60 shadow-inner hover:bg-white/10"
+                            className="w-full h-10 pl-11 pr-16 rounded-full border border-white/10 bg-white/5 text-sm focus:outline-none focus:ring-1 focus:ring-primary/50 focus:border-primary/50 smooth-transition placeholder:text-muted-foreground/60 shadow-inner hover:bg-white/10"
                         />
+                        <button
+                            type="button"
+                            onClick={() => window.dispatchEvent(new CustomEvent('gd:open-palette'))}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 hidden lg:inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/10 bg-white/5 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-white/10 smooth-transition"
+                            title="Command palette (Ctrl/⌘ + K)"
+                        >
+                            ⌘K
+                        </button>
                     </div>
                 </div>
 
@@ -112,8 +120,12 @@ export default function Header() {
                         <span className="hidden sm:inline text-sm font-medium">Watch</span>
                     </button>
 
-                    {/* Mobile Search Button */}
-                    <button className="md:hidden p-2 hover:bg-white/10 rounded-xl smooth-transition text-muted-foreground hover:text-foreground">
+                    {/* Mobile Search Button — opens the command palette */}
+                    <button
+                        onClick={() => window.dispatchEvent(new CustomEvent('gd:open-palette'))}
+                        className="md:hidden p-2 hover:bg-white/10 rounded-xl smooth-transition text-muted-foreground hover:text-foreground"
+                        title="Search (command palette)"
+                    >
                         <Search className="h-5 w-5" />
                     </button>
 

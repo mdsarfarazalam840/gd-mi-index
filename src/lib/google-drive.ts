@@ -349,6 +349,36 @@ export class GoogleDriveClient {
     }
 
     /**
+     * Resolve a folder's breadcrumb chain (root → … → folder). Walks parents
+     * with lightweight `fields=id,name,parents` lookups; cached for 5 minutes.
+     */
+    async getFilePath(fileId: string): Promise<Array<{ id: string; name: string }>> {
+        const cacheKey = `path_${fileId}`;
+        const cached = fileCache.get<Array<{ id: string; name: string }>>(cacheKey);
+        if (cached) return cached;
+
+        const chain: Array<{ id: string; name: string }> = [];
+        let current: string | undefined = fileId;
+        for (let depth = 0; depth < 10 && current; depth++) {
+            const token = await this.getAccessToken();
+            const response = await fetch(`${DRIVE_FILES_ENDPOINT}/${current}?fields=id,name,parents`, {
+                headers: { Authorization: `Bearer ${token}` },
+            });
+            if (!response.ok) break;
+            const file = await response.json();
+            const parents: string[] = Array.isArray(file.parents) ? file.parents : [];
+            // The Drive root folder has no parents of its own: stop before it.
+            if (parents.length === 0) break;
+            chain.unshift({ id: file.id, name: file.name || 'Folder' });
+            current = parents[0];
+        }
+
+        const path = [{ id: 'root', name: 'Home' }, ...chain];
+        fileCache.set(cacheKey, path, 300);
+        return path;
+    }
+
+    /**
      * Get streaming URL for video
      */
     getStreamUrl(fileId: string): string {
