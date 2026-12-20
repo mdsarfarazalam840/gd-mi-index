@@ -16,6 +16,12 @@ A modern, feature-rich Google Drive index application built with Next.js 15, Typ
 - **Advanced Filtering**: Filter by file type (images, videos, documents, etc.)
 - **Flexible Sorting**: Sort by name, size, or date (ascending/descending)
 
+### 🧠 Media-Aware Library
+- **Quality badges**: filenames are parsed (scene-style names) into resolution, codec + bit depth, HDR, fps, audio layout, languages, year, S/E — shown as chips on each video card
+- **Quick filter chips**: one tap narrows the folder by 4K / 1080p / HEVC / AVC / 10-bit / 60fps / Multi-audio / Hindi / English … with live counts (AND across active chips)
+- **Versions**: different releases of the same title (same parsed title + year, or same S/E) are grouped in a "Versions" sheet to pick the best copy
+- **Continue Watching**: every Drive video and frameX title writes a playhead (throttled) and appears in a home shelf with a progress bar, time left and one-click resume; **My List** pins files/folders/titles to a second shelf and cards show a progress bar + star
+
 ### 🖼️ Media Viewing
 - **Image Viewer**: Full-screen lightbox with zoom, pan, and gallery navigation
 - **Video Player**: Custom video player with playback controls, volume, and fullscreen

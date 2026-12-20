@@ -12,7 +12,31 @@ import FileGrid from '@/components/FileGrid';
 import FileList from '@/components/FileList';
 import Pagination from '@/components/Pagination';
 import LibraryShelves from '@/components/LibraryShelves';
-import { Loader2 } from 'lucide-react';
+import VersionGroups, { type VersionGroup } from '@/components/VersionGroups';
+import { collectFacets, matchesMediaFilters, mediaGroupKey, parseMediaName, type ActiveMediaFilters } from '@/lib/media-meta';
+import { Layers, Loader2, X } from 'lucide-react';
+
+const EMPTY_QUICK_FILTERS: ActiveMediaFilters = { resolutions: [], codecs: [], languages: [], tags: [] };
+const VIDEO_EXT_RE = /\.(mkv|mp4|m4v|avi|mov|webm|wmv|flv|ts|m2ts|mpg|mpeg)$/i;
+
+function isVideoFile(file: DriveFile): boolean {
+    return file.category === 'video' || (file.mimeType || '').startsWith('video/') || VIDEO_EXT_RE.test(file.name);
+}
+
+function QuickChip({ label, count, active, onClick }: { label: string; count: number; active: boolean; onClick: () => void }) {
+    return (
+        <button
+            onClick={onClick}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs border smooth-transition ${active
+                ? 'bg-primary text-primary-foreground border-primary'
+                : 'bg-white/5 border-white/10 text-foreground hover:bg-white/10'}`}
+            aria-pressed={active}
+        >
+            {label}
+            <span className={`text-[10px] ${active ? 'text-primary-foreground/70' : 'text-muted-foreground'}`}>{count}</span>
+        </button>
+    );
+}
 
 const FilterPanel = dynamic(() => import('@/components/FilterPanel'), { ssr: false });
 const ImageViewer = dynamic(() => import('@/components/ImageViewer'), { ssr: false });
@@ -56,6 +80,10 @@ export default function FileBrowser({ initialFiles }: FileBrowserProps) {
     // First mount uses the server-rendered first page: refetch the complete
     // listing quietly (no spinner, no scroll) so the rest appears seamlessly.
     const isFirstFetchRef = useRef(initialFiles.length > 0);
+
+    // Quick media filters (from the parsed filenames of the current listing).
+    const [quickFilters, setQuickFilters] = useState<ActiveMediaFilters>(EMPTY_QUICK_FILTERS);
+    const [showVersions, setShowVersions] = useState(false);
 
     // Seed the store from the server-rendered first page, once.
     useEffect(() => {
@@ -110,9 +138,49 @@ export default function FileBrowser({ initialFiles }: FileBrowserProps) {
     // Reload the full listing whenever the folder or search query changes.
     useEffect(() => {
         resetPagination();
+        setQuickFilters(EMPTY_QUICK_FILTERS);
+        setShowVersions(false);
         fetchListing();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [currentFolder, searchQuery]);
+
+    // ── Media-aware helpers over the current listing ─────────────────────────
+    const videoNames = useMemo(() => files.filter(isVideoFile).map((file) => file.name), [files]);
+    const facets = useMemo(() => collectFacets(videoNames), [videoNames]);
+
+    const activeQuickCount =
+        quickFilters.resolutions.length + quickFilters.codecs.length + quickFilters.languages.length + quickFilters.tags.length;
+
+    const toggleQuickFilter = useCallback((group: keyof ActiveMediaFilters, value: string) => {
+        setQuickFilters((prev) => {
+            const current = prev[group];
+            const next = current.includes(value) ? current.filter((item) => item !== value) : [...current, value];
+            return { ...prev, [group]: next };
+        });
+        setPage(0);
+    }, [setPage]);
+
+    // Different releases of the same title in this listing (version groups).
+    const versionGroups = useMemo<VersionGroup[]>(() => {
+        const byKey = new Map<string, DriveFile[]>();
+        for (const file of files) {
+            if (isVideoFile(file)) {
+                const meta = parseMediaName(file.name);
+                const key = mediaGroupKey(file.name, meta);
+                if (!key) continue;
+                const list = byKey.get(key);
+                if (list) list.push(file);
+                else byKey.set(key, [file]);
+            }
+        }
+        return [...byKey.entries()]
+            .filter(([, groupFiles]) => groupFiles.length > 1)
+            .map(([key, groupFiles]) => {
+                const meta = parseMediaName(groupFiles[0].name);
+                return { key, title: meta.title, year: meta.year, files: groupFiles };
+            })
+            .sort((a, b) => b.files.length - a.files.length);
+    }, [files]);
 
     // Filter + sort the FULL listing. This is the complete result set the
     // pagination bar operates over, so filters take effect from page 1.
@@ -127,6 +195,12 @@ export default function FileBrowser({ initialFiles }: FileBrowserProps) {
             } else {
                 filtered = filtered.filter((file) => file.category === filters.category);
             }
+        }
+
+        // Quick media chips (4K / HEVC / Hindi / 10-bit…) — all active chips
+        // must match, which is what makes them useful for narrowing.
+        if (activeQuickCount > 0) {
+            filtered = filtered.filter((file) => matchesMediaFilters(file.name, quickFilters));
         }
 
         const [sortField, sortOrder] = (filters.sortBy || 'name_asc').split('_');
@@ -146,7 +220,7 @@ export default function FileBrowser({ initialFiles }: FileBrowserProps) {
         });
 
         return filtered;
-    }, [files, filters]);
+    }, [files, filters, quickFilters, activeQuickCount]);
 
     // Client-side pagination over the filtered set.
     const totalPages = Math.max(1, Math.ceil(filteredFiles.length / PAGE_SIZE));
@@ -195,6 +269,17 @@ export default function FileBrowser({ initialFiles }: FileBrowserProps) {
                     </div>
 
                     <div className="flex items-center gap-2">
+                        {versionGroups.length > 0 && (
+                            <button
+                                onClick={() => setShowVersions((open) => !open)}
+                                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-foreground smooth-transition"
+                                title="Different releases of the same title in this folder"
+                            >
+                                <Layers className="h-3.5 w-3.5 text-primary" />
+                                Versions
+                                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-primary/20 text-primary">{versionGroups.length}</span>
+                            </button>
+                        )}
                         <FilterPanel />
                         <ViewToggle />
                     </div>
@@ -205,6 +290,34 @@ export default function FileBrowser({ initialFiles }: FileBrowserProps) {
             <main className="container max-w-screen-2xl mx-auto py-6">
                 {/* Continue Watching / My List — home view only. */}
                 {!searchQuery.trim() && !currentFolder && <LibraryShelves />}
+
+                {/* Quick media chips parsed from the filenames in this listing. */}
+                {(facets.resolutions.length > 1 || facets.languages.length > 0 || facets.tags.length > 0 || facets.codecs.length > 0) && (
+                    <div className="px-4 pt-2 flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs text-muted-foreground mr-1">Quick filters:</span>
+                        {facets.resolutions.map(({ key, count }) => (
+                            <QuickChip key={key} label={`${key}`} count={count} active={quickFilters.resolutions.includes(key)} onClick={() => toggleQuickFilter('resolutions', key)} />
+                        ))}
+                        {facets.codecs.map(({ key, count }) => (
+                            <QuickChip key={key} label={key} count={count} active={quickFilters.codecs.includes(key)} onClick={() => toggleQuickFilter('codecs', key)} />
+                        ))}
+                        {facets.tags.map(({ key, count }) => (
+                            <QuickChip key={key} label={key} count={count} active={quickFilters.tags.includes(key)} onClick={() => toggleQuickFilter('tags', key)} />
+                        ))}
+                        {facets.languages.map(({ key, count }) => (
+                            <QuickChip key={key} label={key} count={count} active={quickFilters.languages.includes(key)} onClick={() => toggleQuickFilter('languages', key)} />
+                        ))}
+                        {activeQuickCount > 0 && (
+                            <button
+                                onClick={() => setQuickFilters(EMPTY_QUICK_FILTERS)}
+                                className="ml-1 inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs text-muted-foreground hover:text-foreground hover:bg-white/10 smooth-transition"
+                                title="Clear quick filters"
+                            >
+                                <X className="h-3 w-3" /> Clear
+                            </button>
+                        )}
+                    </div>
+                )}
 
                 {isLoading ? (
                     <div className="flex flex-col items-center justify-center py-32 animate-fade-in">
@@ -235,6 +348,19 @@ export default function FileBrowser({ initialFiles }: FileBrowserProps) {
                     </>
                 )}
             </main>
+
+            {showVersions && (
+                <VersionGroups
+                    groups={versionGroups}
+                    onClose={() => setShowVersions(false)}
+                    onPlay={(file) => {
+                        const ui = useUIStore.getState();
+                        ui.setCurrentMediaFile(file);
+                        ui.setVideoPlayerOpen(true);
+                        setShowVersions(false);
+                    }}
+                />
+            )}
 
             {/* Media Viewers — mount only when open so their chunks load on demand */}
             {imageViewerOpen && <ImageViewer />}

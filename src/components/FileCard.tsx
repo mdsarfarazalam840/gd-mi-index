@@ -1,10 +1,11 @@
 'use client';
 
-import { memo } from 'react';
+import { memo, useMemo } from 'react';
 import { Download, Eye, MoreVertical, Clock, Star, Play } from 'lucide-react';
 import { DriveFile } from '@/types';
 import { formatFileSize, formatRelativeDate, getFileIcon, getFileTypeColor, isFolder, isImage, isVideo } from '@/utils/fileHelpers';
 import { formatPlayhead } from '@/lib/user-library';
+import { mediaBadges, parseMediaName } from '@/lib/media-meta';
 import Image from 'next/image';
 
 interface FileCardProps {
@@ -25,6 +26,11 @@ export default memo(function FileCard({ file, onClick, onDownload, onPreview, wa
     const progressPct = watch && watch.duration && watch.duration > 0
         ? Math.max(0, Math.min(100, (watch.time / watch.duration) * 100))
         : 0;
+    // Quality badges straight from the filename (1080p / HEVC 10-bit / DDP 5.1 / languages).
+    const badges = useMemo(() => {
+        const meta = parseMediaName(file.name);
+        return meta.hasMediaInfo ? mediaBadges(meta, 4) : [];
+    }, [file.name]);
 
     return (
         <div
@@ -120,6 +126,19 @@ export default memo(function FileCard({ file, onClick, onDownload, onPreview, wa
                         <MoreVertical className="h-4 w-4" />
                     </button>
                 </div>
+
+                {badges.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                        {badges.map((badge) => (
+                            <span
+                                key={badge}
+                                className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-primary/10 text-primary border border-primary/20 whitespace-nowrap"
+                            >
+                                {badge}
+                            </span>
+                        ))}
+                    </div>
+                )}
 
                 <div className="flex items-center justify-between text-xs">
                     <span className={`px-2 py-1 rounded-full ${getFileTypeColor(file.category)}`}>

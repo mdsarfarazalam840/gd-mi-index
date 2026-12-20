@@ -11,7 +11,8 @@
         "start": "next start",
         "lint": "next lint",
         "smoke": "node scripts/smoke-test.mjs",
-        "postinstall": "node scripts/copy-libass.mjs"
+        "postinstall": "node scripts/copy-libass.mjs",
+        "test:media": "node scripts/test-media-meta.ts"
     },
     "dependencies": {
         "@ffmpeg/ffmpeg": "^0.12.15",
