@@ -5,7 +5,6 @@ import { X, ExternalLink, RotateCcw, Loader2, Tv } from 'lucide-react';
 import { useFramexStore, type FramexPlayRequest } from '@/store/useFramexStore';
 import {
     type FramexEmbedEvent,
-    FRAMEX_EMBED_ORIGINS,
     framexEmbedUrl,
     isFramexEmbedOrigin,
 } from '@/lib/framex';
@@ -33,7 +32,11 @@ import {
 // origin never comes up.
 // ---------------------------------------------------------------------------
 
-const MIRROR_TIMEOUT_MS = 12_000;
+// The embed ships a large JS bundle, so `frameXTV:ready` can take a while on a
+// cold start. Until then we show a spinner; after this long we also offer a
+// retry / open-in-new-tab escape hatch. (Note: framextv.tech/.fun/.pro all
+// 301 to framextv.app, so rotating hosts just restarts the same load.)
+const SLOW_LOAD_MS = 20_000;
 
 function progressKeyFor(request: FramexPlayRequest | null, season: number, episode: number): string {
     if (!request) return '';
@@ -57,7 +60,6 @@ export default function FramexPlayer() {
     const closePlayer = useFramexStore((s) => s.closePlayer);
     const nonce = useFramexStore((s) => s.nonce);
 
-    const [originIndex, setOriginIndex] = useState(0);
     const [reloadCount, setReloadCount] = useState(0);
     const [ready, setReady] = useState(false);
     const [slow, setSlow] = useState(false);
@@ -83,27 +85,23 @@ export default function FramexPlayer() {
 
     const embedUrl = useMemo(() => {
         if (!request) return '';
-        return framexEmbedUrl(
-            {
-                id: request.id,
-                type: request.type,
-                season: request.season ?? 1,
-                episode: request.episode ?? 1,
-                title: request.title,
-                poster: request.poster,
-                provider: request.provider,
-                startSeconds,
-                color: '3b82f6',
-            },
-            originIndex
-        );
-    }, [request, startSeconds, originIndex]);
+        return framexEmbedUrl({
+            id: request.id,
+            type: request.type,
+            season: request.season ?? 1,
+            episode: request.episode ?? 1,
+            title: request.title,
+            poster: request.poster,
+            provider: request.provider,
+            startSeconds,
+            color: '3b82f6',
+        });
+    }, [request, startSeconds]);
 
     // A new title/episode (or store.reload()) starts from a clean slate.
     useEffect(() => {
         setReady(false);
         setSlow(false);
-        setOriginIndex(0);
     }, [request?.id, request?.type, request?.season, request?.episode, nonce]);
 
     // postMessage API — only from an embed origin, only frameXTV:* events.
@@ -156,15 +154,12 @@ export default function FramexPlayer() {
         return () => window.removeEventListener('message', onMessage);
     }, [request, season, episode]);
 
-    // If a mirror never reports ready, move to the next embed host.
+    // If the embed never reports ready, surface a retry / open-in-new-tab hint.
     useEffect(() => {
         if (!request || ready) return;
-        const timer = window.setTimeout(() => {
-            setSlow(true);
-            setOriginIndex((index) => (index + 1 < FRAMEX_EMBED_ORIGINS.length ? index + 1 : index));
-        }, MIRROR_TIMEOUT_MS);
+        const timer = window.setTimeout(() => setSlow(true), SLOW_LOAD_MS);
         return () => window.clearTimeout(timer);
-    }, [request, ready, originIndex, reloadCount]);
+    }, [request, ready, reloadCount]);
 
     const reload = useCallback(() => {
         setReady(false);
@@ -231,11 +226,30 @@ export default function FramexPlayer() {
                     referrerPolicy="origin"
                 />
                 {!ready && (
-                    <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-col items-center gap-2 pt-10 text-center">
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/60 text-center pointer-events-none">
                         <Loader2 className="h-8 w-8 animate-spin text-white/80" />
-                        <p className="text-xs text-white/60">
-                            {slow ? 'Still loading — trying another frameX mirror…' : 'Starting frameX player…'}
-                        </p>
+                        <p className="text-xs text-white/70">Starting frameX player…</p>
+                        {slow && (
+                            <div className="pointer-events-auto mt-2 flex flex-col items-center gap-2">
+                                <p className="text-xs text-white/60">Taking longer than expected.</p>
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        onClick={reload}
+                                        className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs"
+                                    >
+                                        Retry
+                                    </button>
+                                    <a
+                                        href={embedUrl}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs"
+                                    >
+                                        Open in a new tab
+                                    </a>
+                                </div>
+                            </div>
+                        )}
                     </div>
                 )}
             </div>
