@@ -141,6 +141,10 @@ jobs:
           command: pages deploy .vercel/output/static --project-name=${{ env.PAGES_PROJECT }} --branch=dev --commit-dirty=true
 
       - name: Smoke test deployment
+        env:
+          # When the access gate is on, the smoke test logs in with this and
+          # also asserts that anonymous requests are blocked.
+          SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
         run: |
           set -euo pipefail
           URL="${{ steps.deploy.outputs.deployment-url }}"
@@ -231,6 +235,8 @@ jobs:
           command: pages deploy .vercel/output/static --project-name=${{ env.PAGES_PROJECT }} --branch=${{ env.PRODUCTION_BRANCH }} --commit-dirty=true
 
       - name: Smoke test deployment
+        env:
+          SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
         run: |
           set -euo pipefail
           URL="${{ steps.deploy.outputs.deployment-url }}"

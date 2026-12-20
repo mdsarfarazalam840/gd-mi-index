@@ -7,10 +7,14 @@
 // scripts/copy-libass.mjs, the access gate and the Drive byte proxy (HTTP 206),
 // then exits non-zero if anything failed.
 const base = (process.argv[2] || 'https://dev.gd-mi-index-150.pages.dev').replace(/\/+$/, '');
+// When the access gate is enabled on the target, pass SITE_PASSWORD so the
+// test can log in (CI passes it from GitHub Secrets).
+const GATE_PASSWORD = process.env.SITE_PASSWORD || '';
 
 let pass = 0;
 const failures = [];
 const notes = [];
+let sessionCookie = '';
 
 function check(name, condition, detail = '') {
     if (condition) {
@@ -24,12 +28,87 @@ function check(name, condition, detail = '') {
 
 async function req(path, init = {}) {
     const started = Date.now();
-    const res = await fetch(base + path, { redirect: 'manual', ...init });
+    const headers = { ...(init.headers || {}) };
+    if (sessionCookie && !headers.Cookie && !headers.cookie) headers.Cookie = sessionCookie;
+    const res = await fetch(base + path, { redirect: 'manual', ...init, headers });
     return { res, ms: Date.now() - started };
+}
+
+/** Extract our session cookie from a response's Set-Cookie header. */
+function sessionCookieFrom(res) {
+    const raw = typeof res.headers.getSetCookie === 'function'
+        ? res.headers.getSetCookie().join('; ')
+        : res.headers.get('set-cookie') || '';
+    const match = raw.match(/gd_access=[^;]+/);
+    return match ? match[0] : '';
+}
+
+async function setCookieHeader(res) {
+    return typeof res.headers.getSetCookie === 'function'
+        ? res.headers.getSetCookie().join('; ')
+        : res.headers.get('set-cookie') || '';
 }
 
 async function main() {
     console.log('Smoke test target: ' + base + '\n');
+
+    // 0. Access gate bootstrap ------------------------------------------------
+    console.log('[0] Access gate');
+    {
+        const probe = await req('/api/access');
+        const gate = await probe.res.json().catch(() => ({}));
+        const enabled = gate.enabled === true;
+        check('GET /api/access returns 200', probe.res.status === 200, 'status ' + probe.res.status);
+        check('gate state is reported', typeof gate.enabled === 'boolean', 'enabled=' + gate.enabled);
+
+        if (!enabled) {
+            notes.push('access gate is OFF (site is open) — set SITE_PASSWORD to enable it');
+        } else {
+            const anonPage = await req('/');
+            const loc = anonPage.res.headers.get('location') || '';
+            check(
+                'anonymous page request redirects to /unlock',
+                anonPage.res.status === 307 && loc.includes('/unlock'),
+                'status ' + anonPage.res.status + (loc ? ' -> ' + loc.replace(base, '') : '')
+            );
+            await anonPage.res.body?.cancel?.();
+
+            const anonApi = await req('/api/files');
+            check('anonymous API request gets 401', anonApi.res.status === 401, 'status ' + anonApi.res.status);
+            await anonApi.res.body?.cancel?.();
+
+            const health = await req('/api/health');
+            check('/api/health stays public behind the gate', health.res.status === 200, 'status ' + health.res.status);
+            await health.res.body?.cancel?.();
+
+            const wrong = await req('/api/access', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ password: '«FREEPI_SECRET:SECRET_86»' + Date.now() }),
+            });
+            check('wrong password is rejected', wrong.res.status === 401, 'status ' + wrong.res.status);
+            await wrong.res.body?.cancel?.();
+
+            if (GATE_PASSWORD) {
+                const login = await req('/api/access', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ password: GATE_PASSWORD }),
+                });
+                const setCookie = sessionCookieFrom(login.res);
+                check('correct password logs in', login.res.status === 200 && Boolean(setCookie), 'status ' + login.res.status);
+                sessionCookie = setCookie;
+                await login.res.body?.cancel?.();
+
+                const authed = await req('/');
+                check('authenticated page request returns 200', authed.res.status === 200, 'status ' + authed.res.status);
+                await authed.res.body?.cancel?.();
+            } else {
+                check('SITE_PASSWORD provided for the gated deployment', false,
+                    'gate is enabled but SITE_PASSWORD was not set for the smoke test');
+            }
+        }
+    }
 
     // 1. Pages + static shell -------------------------------------------------
     console.log('[1] Page shell');
@@ -115,26 +194,39 @@ async function main() {
     }
 
     // 7. Access gate ----------------------------------------------------------
-    console.log('\n[7] Access gate');
+    console.log('\n[7] Access gate (detail)');
     {
         const { res } = await req('/api/access');
         const body = await res.json().catch(() => ({}));
         check('GET /api/access returns 200', res.status === 200, 'status ' + res.status);
         check('gate state is reported', typeof body.enabled === 'boolean', 'enabled=' + body.enabled);
-        notes.push('access gate is ' + (body.enabled ? 'ON (password required)' : 'OFF (site is open)'));
-
-        const post = await req('/api/access', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ password: 'definitely-not-the-password' }),
-        });
-        check('POST /api/access answers (200 or 401)', post.res.status === 200 || post.res.status === 401,
-            'status ' + post.res.status);
-        await post.res.body?.cancel?.();
 
         const unlock = await req('/unlock');
         check('GET /unlock returns 200', unlock.res.status === 200, 'status ' + unlock.res.status);
         await unlock.res.body?.cancel?.();
+
+        if (body.enabled) {
+            notes.push('access gate is ON (password required)');
+            check('session cookie is honoured', body.authenticated === true, 'authenticated=' + body.authenticated);
+
+            const logout = await req('/api/access', { method: 'DELETE' });
+            const cleared = await setCookieHeader(logout.res);
+            check(
+                'DELETE /api/access clears the cookie',
+                logout.res.status === 200 && /gd_access=;/.test(cleared) && /max-age=0/i.test(cleared),
+                'status ' + logout.res.status
+            );
+            await logout.res.body?.cancel?.();
+        } else {
+            notes.push('access gate is OFF (site is open)');
+            const post = await req('/api/access', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ password: 'not-the-password-' + Date.now() }),
+            });
+            check('POST /api/access succeeds while the gate is off', post.res.status === 200, 'status ' + post.res.status);
+            await post.res.body?.cancel?.();
+        }
     }
 
     // 8. Vendored worker/wasm assets -----------------------------------------

@@ -1,13 +1,27 @@
 'use client';
 
 import { Suspense, useState } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { HardDrive, Loader2, Lock } from 'lucide-react';
 
+/**
+ * Only same-origin absolute paths are accepted as the post-unlock target.
+ * Anything else (https://evil.example, //evil.example, /\evil.example) falls
+ * back to the home page — otherwise /unlock?next=… became an open redirect
+ * that fires right after the password is entered.
+ */
+function safeNextPath(raw: string | null): string {
+    if (!raw) return '/';
+    if (!raw.startsWith('/')) return '/';
+    if (raw.startsWith('//') || raw.startsWith('/\\')) return '/';
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001f]/.test(raw)) return '/';
+    return raw;
+}
+
 function UnlockForm() {
-    const router = useRouter();
     const searchParams = useSearchParams();
-    const next = searchParams.get('next') || '/';
+    const next = safeNextPath(searchParams.get('next'));
 
     const [password, setPassword] = useState('');
     const [error, setError] = useState<string | null>(null);

@@ -25,7 +25,11 @@ export async function middleware(request: NextRequest) {
 
     const url = request.nextUrl.clone();
     url.pathname = '/unlock';
-    url.searchParams.set('next', pathname);
+    // Drop the original query from /unlock itself and carry it inside `next`,
+    // so a shared deep link like /?watch=550&type=movie still works after
+    // unlocking.
+    url.search = '';
+    url.searchParams.set('next', pathname + (request.nextUrl.search || ''));
     return NextResponse.redirect(url);
 }
 

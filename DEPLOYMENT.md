@@ -75,6 +75,44 @@ with a clear message.
 After changing a secret in GitHub, re-run the workflow (or push) to sync it. No
 redeploy is needed for the value to take effect once synced.
 
+## Access gate ("Private Library" screen)
+
+When `SITE_PASSWORD` is set, the site is private: `src/middleware.ts` gates
+every page and API route behind a signed cookie.
+
+- **Unset/empty `SITE_PASSWORD` ⇒ gate off**, the site is open to anyone with
+the URL (`/api/access` returns `{"enabled":false}`).
+- **Set `SITE_PASSWORD`** (GitHub Secret — the workflow syncs it to Pages
+  preview + production). Visitors are redirected to `/unlock?next=<path+query>`;
+  entering the password sets `gd_access = <expiry>.<HMAC-SHA256(expiry)>`
+  (`HttpOnly`, `SameSite=Strict`, `Secure` on https, 30 days).
+- `/unlock`, `/api/access` and `/api/health` stay reachable without a cookie;
+  other `/api/*` calls answer `401 { "needsAccess": true }` instead of a
+  redirect. Changing `SITE_PASSWORD` invalidates every existing session.
+- **Lock site** (header lock icon) calls `DELETE /api/access` and returns to
+  `/unlock`.
+
+Hardening that ships with it:
+
+- **No open redirect**: `next` is only honoured when it is a same-origin path
+  (`/…`, never `//host` or `https://…`); anything else falls back to `/`.
+- **Deep links survive unlock**: the redirect keeps the query, so
+  `/?watch=550&type=movie` → `/unlock?next=%2F%3Fwatch%3D550%26type%3Dmovie` →
+  the same URL after unlocking.
+- **Brute-force damper**: `POST /api/access` is limited to 10 attempts per IP
+  per minute (`429` + `Retry-After`).
+- **Constant-time password check** over SHA-256 digests, and the HMAC key is
+  `SHA-256("gd_index_access:" + SITE_PASSWORD)` — the raw password is never
+  the key.
+- **CI verifies the gate**: the post-deploy smoke test reads `SITE_PASSWORD`
+  from GitHub Secrets, and when the gate is on it asserts the anonymous
+  redirect, the `401` on APIs, the rejection of a wrong password, a successful
+  login and the authenticated page.
+
+For real per-user protection put **Cloudflare Access (Zero Trust)** in front of
+the Pages project (Google/email OTP, per-user audit) or add a Google sign-in
+allowlist; the shared password is a lightweight gate, not an account system.
+
 ## Compatibility Notes
 
 > [!IMPORTANT]
