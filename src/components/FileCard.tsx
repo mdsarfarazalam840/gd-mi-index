@@ -1,9 +1,10 @@
 'use client';
 
 import { memo } from 'react';
-import { Folder, Download, Eye, MoreVertical, Clock } from 'lucide-react';
+import { Download, Eye, MoreVertical, Clock, Star, Play } from 'lucide-react';
 import { DriveFile } from '@/types';
 import { formatFileSize, formatRelativeDate, getFileIcon, getFileTypeColor, isFolder, isImage, isVideo } from '@/utils/fileHelpers';
+import { formatPlayhead } from '@/lib/user-library';
 import Image from 'next/image';
 
 interface FileCardProps {
@@ -11,11 +12,19 @@ interface FileCardProps {
     onClick: () => void;
     onDownload?: () => void;
     onPreview?: () => void;
+    /** Saved playhead for this file (Continue Watching). */
+    watch?: { time: number; duration?: number };
+    /** True when the file is in My List. */
+    pinned?: boolean;
+    onTogglePin?: () => void;
 }
 
-export default memo(function FileCard({ file, onClick, onDownload, onPreview }: FileCardProps) {
+export default memo(function FileCard({ file, onClick, onDownload, onPreview, watch, pinned, onTogglePin }: FileCardProps) {
     const canPreview = isImage(file.mimeType) || isVideo(file.mimeType);
     const showThumbnail = file.thumbnailLink && isImage(file.mimeType);
+    const progressPct = watch && watch.duration && watch.duration > 0
+        ? Math.max(0, Math.min(100, (watch.time / watch.duration) * 100))
+        : 0;
 
     return (
         <div
@@ -36,6 +45,35 @@ export default memo(function FileCard({ file, onClick, onDownload, onPreview }: 
                 ) : (
                     <div className="text-6xl">
                         {isFolder(file.mimeType) ? '📁' : getFileIcon(file.mimeType)}
+                    </div>
+                )}
+
+                {/* My List toggle */}
+                {onTogglePin && (
+                    <button
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            onTogglePin();
+                        }}
+                        className={`absolute top-2 right-2 z-10 p-1.5 rounded-full backdrop-blur-md border transition-all ${pinned
+                            ? 'bg-amber-400/90 text-black border-amber-300 opacity-100'
+                            : 'bg-black/40 text-white/80 border-white/10 opacity-0 group-hover:opacity-100 hover:bg-black/60'}`}
+                        title={pinned ? 'Remove from My List' : 'Add to My List'}
+                        aria-label={pinned ? 'Remove from My List' : 'Add to My List'}
+                    >
+                        <Star className="h-3.5 w-3.5" fill={pinned ? 'currentColor' : 'none'} />
+                    </button>
+                )}
+
+                {/* Playback progress (Continue Watching) */}
+                {watch && watch.time > 0 && (
+                    <div className="absolute bottom-0 left-0 right-0 z-10">
+                        <div className="h-1 bg-black/50">
+                            <div
+                                className="h-full bg-primary shadow-[0_0_8px_rgba(var(--primary),0.8)]"
+                                style={{ width: progressPct > 0 ? `${progressPct}%` : '100%' }}
+                            />
+                        </div>
                     </div>
                 )}
 
@@ -88,11 +126,16 @@ export default memo(function FileCard({ file, onClick, onDownload, onPreview }: 
                         {file.category}
                     </span>
 
-                    {file.size && (
+                    {watch && watch.time > 0 ? (
+                        <span className="flex items-center gap-1 text-primary font-medium">
+                            <Play className="h-3 w-3" fill="currentColor" />
+                            {formatPlayhead(watch.time)}
+                        </span>
+                    ) : file.size ? (
                         <span className="text-muted-foreground">
                             {formatFileSize(file.size)}
                         </span>
-                    )}
+                    ) : null}
                 </div>
 
                 {file.modifiedTime && (

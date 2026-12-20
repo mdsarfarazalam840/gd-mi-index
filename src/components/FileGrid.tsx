@@ -6,6 +6,7 @@ import { useUIStore } from '@/store/useUIStore';
 import { isImage, isVideo, isFolder } from '@/utils/fileHelpers';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useRef, useMemo, useCallback, useEffect, useState } from 'react';
+import { useWatchHistory, useMyList, toggleMyListEntry, getLegacyResumeMap, type WatchEntry } from '@/lib/user-library';
 
 interface FileGridProps {
     files: DriveFile[];
@@ -27,6 +28,27 @@ export default function FileGrid({ files, onFileClick }: FileGridProps) {
     const { setCurrentMediaFile, setImageViewerOpen, setVideoPlayerOpen } = useUIStore();
     const parentRef = useRef<HTMLDivElement>(null);
     const [columnCount, setColumnCount] = useState(4);
+
+    // Continue Watching + My List state, shared across cards through one
+    // subscription per grid instead of one per card.
+    const watchHistory = useWatchHistory();
+    const myList = useMyList();
+    const watchByFile = useMemo(() => {
+        const map = new Map<string, WatchEntry>();
+        for (const entry of watchHistory) {
+            if (entry.kind === 'drive') map.set(entry.id, entry);
+        }
+        return map;
+    }, [watchHistory]);
+    const pinnedIds = useMemo(
+        () => new Set(myList.filter((entry) => entry.kind === 'drive').map((entry) => entry.id)),
+        [myList]
+    );
+    // Progress saved by the old player (`vid_progress_<id>` numbers without a
+    // title or duration) — still worth a resume hint on the card.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const legacyResume = useMemo(() => getLegacyResumeMap(), [watchHistory]);
+    const watchFor = (id: string) => watchByFile.get(id) ?? (legacyResume[id] ? ({ kind: 'drive', id, title: '', time: legacyResume[id], updatedAt: 0 } as WatchEntry) : undefined);
 
     // Observe container width for responsive columns
     useEffect(() => {
@@ -124,6 +146,18 @@ export default function FileGrid({ files, onFileClick }: FileGridProps) {
                                         onClick={() => onFileClick(file)}
                                         onPreview={() => handlePreview(file)}
                                         onDownload={() => handleDownload(file)}
+                                        watch={watchFor(file.id)}
+                                        pinned={pinnedIds.has(file.id)}
+                                        onTogglePin={() =>
+                                            toggleMyListEntry({
+                                                kind: 'drive',
+                                                id: file.id,
+                                                title: file.name,
+                                                mimeType: file.mimeType,
+                                                poster: file.thumbnailLink,
+                                                size: file.size,
+                                            })
+                                        }
                                     />
                                 ))}
                             </div>

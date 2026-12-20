@@ -11,6 +11,7 @@ import dynamic from 'next/dynamic';
 import FileGrid from '@/components/FileGrid';
 import FileList from '@/components/FileList';
 import Pagination from '@/components/Pagination';
+import LibraryShelves from '@/components/LibraryShelves';
 import { Loader2 } from 'lucide-react';
 
 const FilterPanel = dynamic(() => import('@/components/FilterPanel'), { ssr: false });
@@ -202,6 +203,9 @@ export default function FileBrowser({ initialFiles }: FileBrowserProps) {
 
             {/* Main Content */}
             <main className="container max-w-screen-2xl mx-auto py-6">
+                {/* Continue Watching / My List — home view only. */}
+                {!searchQuery.trim() && !currentFolder && <LibraryShelves />}
+
                 {isLoading ? (
                     <div className="flex flex-col items-center justify-center py-32 animate-fade-in">
                         <div className="relative">

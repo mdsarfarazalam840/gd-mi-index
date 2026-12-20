@@ -6,6 +6,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { MoviPlayer, Logger, LogLevel } from 'movi-player/player';
 import type { PlayerState, AudioTrack as MoviAudioTrack, SubtitleTrack } from 'movi-player/player';
 import type { MediaTrack } from '@/lib/media-tracks';
+import { recordWatch, removeWatchEntry } from '@/lib/user-library';
+import type { DriveFile } from '@/types';
+
+const HISTORY_WRITE_INTERVAL_MS = 4000;
 
 // ── Playback-engine helpers ────────────────────────────────────────────────
 // The browser's own <video> element is the most reliable engine for whatever
@@ -77,6 +81,31 @@ export default function VideoPlayerMovi() {
     const nativeToMoviRef = useRef(false);
     const moviToNativeRef = useRef(false);
     const recoveryRef = useRef({ attempts: 0, resumeAt: 0, wasPlaying: false });
+    // Continue Watching bookkeeping: duration is mirrored in a ref (the
+    // timeUpdate handler is built once per player instance) and history writes
+    // are throttled so a 1-per-frame timeupdate does not hammer localStorage.
+    const durationRef = useRef(0);
+    const lastHistoryWriteRef = useRef(0);
+    const finishedRef = useRef(false);
+
+    const recordDriveWatch = useCallback(
+        (file: DriveFile, time: number, duration: number, finished = false) => {
+            if (finished) {
+                removeWatchEntry('drive', file.id);
+                return;
+            }
+            recordWatch({
+                kind: 'drive',
+                id: file.id,
+                title: file.name,
+                mimeType: file.mimeType,
+                poster: file.thumbnailLink,
+                time,
+                duration: Number.isFinite(duration) && duration > 0 ? duration : undefined,
+            });
+        },
+        []
+    );
 
     const [audioTracks, setAudioTracks] = useState<MoviAudioTrack[]>([]);
     const [activeAudioTrackId, setActiveAudioTrackId] = useState<number | null>(null);
@@ -235,11 +264,19 @@ export default function VideoPlayerMovi() {
             }
         });
 
+        finishedRef.current = false;
+        lastHistoryWriteRef.current = 0;
+
         player.on('timeUpdate', (time) => {
             currentTimeRef.current = time;
             setCurrentTime(time);
             if (currentMediaFile && time > 0) {
                 localStorage.setItem(`vid_progress_${currentMediaFile.id}`, time.toString());
+                const now = Date.now();
+                if (now - lastHistoryWriteRef.current > HISTORY_WRITE_INTERVAL_MS) {
+                    lastHistoryWriteRef.current = now;
+                    recordDriveWatch(currentMediaFile, time, durationRef.current || player.getDuration());
+                }
             }
             // Sustained playback after a rebuild clears the crash budget so a
             // later hiccup gets the same recovery instead of giving up early.
@@ -251,6 +288,7 @@ export default function VideoPlayerMovi() {
         });
 
         player.on('durationChange', (dur) => {
+            durationRef.current = dur;
             setDuration(dur);
         });
 
@@ -280,8 +318,10 @@ export default function VideoPlayerMovi() {
         });
 
         player.on('ended', () => {
+            finishedRef.current = true;
             if (currentMediaFile) {
                 localStorage.removeItem(`vid_progress_${currentMediaFile.id}`);
+                recordDriveWatch(currentMediaFile, 0, 0, true);
             }
         });
 
@@ -357,6 +397,10 @@ export default function VideoPlayerMovi() {
 
         return () => {
             window.removeEventListener('unhandledrejection', onUnhandledRejection);
+            // Closing the player keeps the last position in Continue Watching.
+            if (!finishedRef.current && currentMediaFile && currentTimeRef.current > 5) {
+                recordDriveWatch(currentMediaFile, currentTimeRef.current, durationRef.current);
+            }
             try {
                 player.destroy();
             } catch (err) {
@@ -381,7 +425,7 @@ export default function VideoPlayerMovi() {
             setSubMenuOpen(false);
             setErrorMessage(null);
         };
-    }, [videoPlayerOpen, currentMediaFile, playerNonce, scheduleHideControls, useNativeFallback, performSeek, recoverFromEngineCrash]);
+    }, [videoPlayerOpen, currentMediaFile, playerNonce, scheduleHideControls, useNativeFallback, performSeek, recoverFromEngineCrash, recordDriveWatch]);
 
     useEffect(() => {
         if (!videoPlayerOpen) {
@@ -397,7 +441,11 @@ export default function VideoPlayerMovi() {
         setErrorMessage(null);
         setPlayerState('loading');
 
+        finishedRef.current = false;
+        lastHistoryWriteRef.current = 0;
+
         const onLoadedMetadata = () => {
+            durationRef.current = video.duration;
             setDuration(video.duration);
             setPlayerState('ready');
             const savedTime = localStorage.getItem(`vid_progress_${currentMediaFile.id}`);
@@ -416,13 +464,20 @@ export default function VideoPlayerMovi() {
         const onTimeUpdate = () => {
             setCurrentTime(video.currentTime);
             localStorage.setItem(`vid_progress_${currentMediaFile.id}`, video.currentTime.toString());
+            const now = Date.now();
+            if (now - lastHistoryWriteRef.current > HISTORY_WRITE_INTERVAL_MS) {
+                lastHistoryWriteRef.current = now;
+                recordDriveWatch(currentMediaFile, video.currentTime, video.duration);
+            }
         };
 
         const onPlay = () => { setPlayerState('playing'); scheduleHideControls(); };
         const onPause = () => { setPlayerState('paused'); setShowControls(true); };
         const onEnded = () => {
+            finishedRef.current = true;
             setPlayerState('ended');
             localStorage.removeItem(`vid_progress_${currentMediaFile.id}`);
+            recordDriveWatch(currentMediaFile, 0, 0, true);
         };
         const onError = () => {
             // The element rejected the file (e.g. HEVC inside an MP4). Hand it
@@ -470,6 +525,9 @@ export default function VideoPlayerMovi() {
         video.muted = isMuted;
 
         return () => {
+            if (!finishedRef.current && video.currentTime > 5) {
+                recordDriveWatch(currentMediaFile, video.currentTime, video.duration);
+            }
             probeController.abort();
             video.removeEventListener('loadedmetadata', onLoadedMetadata);
             video.removeEventListener('timeupdate', onTimeUpdate);
@@ -486,7 +544,7 @@ export default function VideoPlayerMovi() {
                 remuxedFallbackUrlRef.current = null;
             }
         };
-    }, [useNativeFallback, videoPlayerOpen, currentMediaFile, scheduleHideControls]);
+    }, [useNativeFallback, videoPlayerOpen, currentMediaFile, scheduleHideControls, recordDriveWatch]);
 
     useEffect(() => {
         const handleFullscreenChange = () => {

@@ -8,6 +8,9 @@ import {
     framexEmbedUrl,
     isFramexEmbedOrigin,
 } from '@/lib/framex';
+import { recordWatch, removeWatchEntry } from '@/lib/user-library';
+
+const HISTORY_WRITE_INTERVAL_MS = 4000;
 
 // ---------------------------------------------------------------------------
 // frameX TV player.
@@ -69,6 +72,10 @@ export default function FramexPlayer() {
     // progress is stored against the right episode without reloading the frame.
     const [season, setSeason] = useState(request?.season ?? 1);
     const [episode, setEpisode] = useState(request?.episode ?? 1);
+    // Continue Watching: last playhead seen from the embed, plus a throttle so
+    // the embed's frequent timeupdate events do not write storage every tick.
+    const lastWatchWriteRef = useRef(0);
+    const latestProgressRef = useRef<{ time: number; duration?: number; season: number; episode: number; title: string; poster?: string } | null>(null);
 
     useEffect(() => {
         setSeason(request?.season ?? 1);
@@ -132,6 +139,32 @@ export default function FramexPlayer() {
                     } catch {
                         /* storage full or unavailable */
                     }
+
+                    const isTv = request.type === 'tv';
+                    const title = data.title || request.title;
+                    const poster = data.poster || request.poster;
+                    const duration = Number.isFinite(Number(data.duration)) && Number(data.duration) > 0 ? Number(data.duration) : undefined;
+                    latestProgressRef.current = { time, duration, season: s, episode: e, title, poster };
+
+                    if (data.completed) {
+                        latestProgressRef.current = null;
+                        removeWatchEntry('framex', request.id, isTv ? s : undefined, isTv ? e : undefined);
+                    } else if (time > 0) {
+                        const now = Date.now();
+                        if (now - lastWatchWriteRef.current > HISTORY_WRITE_INTERVAL_MS) {
+                            lastWatchWriteRef.current = now;
+                            recordWatch({
+                                kind: 'framex',
+                                id: request.id,
+                                title,
+                                poster,
+                                season: isTv ? s : undefined,
+                                episode: isTv ? e : undefined,
+                                time,
+                                duration,
+                            });
+                        }
+                    }
                     break;
                 }
                 case 'frameXTV:episodechange':
@@ -139,11 +172,18 @@ export default function FramexPlayer() {
                     if (data.episode) setEpisode(Number(data.episode));
                     break;
                 case 'frameXTV:ended':
+                    latestProgressRef.current = null;
                     try {
                         window.localStorage.removeItem(progressKeyFor(request, season, episode));
                     } catch {
                         /* ignore */
                     }
+                    removeWatchEntry(
+                        'framex',
+                        request.id,
+                        request.type === 'tv' ? season : undefined,
+                        request.type === 'tv' ? episode : undefined
+                    );
                     break;
                 default:
                     break;
@@ -153,6 +193,26 @@ export default function FramexPlayer() {
         window.addEventListener('message', onMessage);
         return () => window.removeEventListener('message', onMessage);
     }, [request, season, episode]);
+
+    // When the player closes, keep the last playhead in Continue Watching.
+    useEffect(() => {
+        lastWatchWriteRef.current = 0;
+        latestProgressRef.current = null;
+        return () => {
+            const last = latestProgressRef.current;
+            if (!last || last.time <= 5) return;
+            recordWatch({
+                kind: 'framex',
+                id: request?.id ?? '',
+                title: last.title,
+                poster: last.poster,
+                season: request?.type === 'tv' ? last.season : undefined,
+                episode: request?.type === 'tv' ? last.episode : undefined,
+                time: last.time,
+                duration: last.duration,
+            });
+        };
+    }, [request?.id, request?.type, request?.season, request?.episode]);
 
     // If the embed never reports ready, surface a retry / open-in-new-tab hint.
     useEffect(() => {
