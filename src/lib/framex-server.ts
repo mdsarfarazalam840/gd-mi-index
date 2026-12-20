@@ -2,10 +2,15 @@
 // Host rotation + short-lived response cache; the browser never hits the
 // upstream host directly, so no CORS surface is exposed to the client.
 
+// Mirrors published by framextv.app's own config (api.framextv.app first).
+// Stream lookups are NOT resolved here any more — see the note below and the
+// embed player in FramexPlayer.tsx.
 export const FRAMEX_API_HOSTS = [
-    'https://api.framextv.cc',
-    'https://api.framextv.xyz',
+    'https://api.framextv.app',
+    'https://api.framextv.fun',
     'https://api.framextv.tech',
+    'https://api.framextv.xyz',
+    'https://api.framextv.cc',
     'https://api.framextv.pro',
 ] as const;
 

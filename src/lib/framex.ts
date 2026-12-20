@@ -113,6 +113,98 @@ export interface FramexSeasonDetail {
     episodes?: FramexEpisode[];
 }
 
+// ---------------------------------------------------------------------------
+// Official embed player (https://framextv.app/api — "API & Embed Documentation")
+// ---------------------------------------------------------------------------
+//
+// frameX's server-side /api/stream no longer resolves real streams: it answers
+// every title/provider with a placeholder `bumper.m3u8`. The official site
+// resolves sources in the browser instead, and the documented integration is
+// its embed player in an iframe plus the postMessage API below. So the playback
+// surface in this app is the embed; our own bridge is only used for metadata
+// (trending, search, details, seasons, providers).
+
+export const FRAMEX_EMBED_ORIGINS = [
+    'https://framextv.app',
+    'https://framextv.tech',
+    'https://framextv.fun',
+    'https://framextv.pro',
+] as const;
+
+export interface FramexEmbedOptions {
+    id: string;
+    type: FramexMediaType | string;
+    season?: number;
+    episode?: number;
+    title?: string;
+    poster?: string;
+    /** Resume position in seconds (sent as the `t` query parameter). */
+    startSeconds?: number;
+    /** Pre-selected extraction server (`server` query parameter). */
+    provider?: string;
+    autoplay?: boolean;
+    muted?: boolean;
+    /** Accent colour as 6 hex digits without the `#`. */
+    color?: string;
+}
+
+/** Build the official embed URL for a title, optionally on a mirror origin. */
+export function framexEmbedUrl(options: FramexEmbedOptions, originIndex: number = 0): string {
+    const origin = FRAMEX_EMBED_ORIGINS[originIndex] ?? FRAMEX_EMBED_ORIGINS[0];
+    const path = options.type === 'tv'
+        ? `/embed/tv/${encodeURIComponent(options.id)}/${options.season ?? 1}/${options.episode ?? 1}`
+        : `/embed/movie/${encodeURIComponent(options.id)}`;
+
+    const params = new URLSearchParams();
+    params.set('autoplay', options.autoplay === false ? '0' : '1');
+    params.set('muted', options.muted ? '1' : '0');
+    if (options.title) params.set('title', options.title);
+    if (options.poster) params.set('poster', options.poster);
+    if (options.provider && options.provider !== 'auto') params.set('server', options.provider);
+    if (options.color) params.set('color', options.color);
+    params.set('controls', '1');
+
+    if (options.type === 'tv') {
+        params.set('episodeSelector', '1');
+        params.set('nextEpisode', '1');
+    }
+
+    // We keep our own resume position (`t`). When there is one, turn the
+    // embed's own history off so the two cannot disagree; otherwise leave its
+    // default (resume=1) in place.
+    if (options.startSeconds && options.startSeconds > 5) {
+        params.set('t', String(Math.floor(options.startSeconds)));
+        params.set('resume', '0');
+    }
+
+    return `${origin}${path}?${params.toString()}`;
+}
+
+/** True for a postMessage origin belonging to the embed player. */
+export function isFramexEmbedOrigin(origin: string): boolean {
+    return (FRAMEX_EMBED_ORIGINS as readonly string[]).includes(origin);
+}
+
+/** Payload shape the embed posts to the host page (docs: postMessage API). */
+export interface FramexEmbedEvent {
+    event: string;
+    mediaType?: string;
+    id?: string;
+    title?: string;
+    poster?: string;
+    /** `timeupdate` carries currentTime, `progress` carries timestamp. */
+    currentTime?: number;
+    timestamp?: number;
+    time?: number;
+    duration?: number;
+    percent?: number;
+    completed?: boolean;
+    season?: number;
+    episode?: number;
+    paused?: boolean;
+    played?: boolean;
+}
+
 /** Route every frameX metadata call through our same-origin bridge. */
 export function framexApiUrl(path: string, search?: string): string {
     const clean = path.replace(/^\/+/, '');
