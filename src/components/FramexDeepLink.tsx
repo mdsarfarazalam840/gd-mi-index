@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useFramexStore } from '@/store/useFramexStore';
 
 // ---------------------------------------------------------------------------
@@ -10,22 +10,44 @@ import { useFramexStore } from '@/store/useFramexStore';
 //
 //   /?watch=550&type=movie
 //   /?watch=1396&type=tv&season=2&episode=5
+//
+// It opens the player once per page load and strips the watch parameters from
+// the URL as soon as the player is opened, so closing the player (Esc / X)
+// does not immediately re-open it.
 // ---------------------------------------------------------------------------
+
+const WATCH_PARAMS = ['watch', 'type', 'season', 'episode', 'provider'];
+
+function stripWatchParams(): void {
+    try {
+        const url = new URL(window.location.href);
+        if (!WATCH_PARAMS.some((key) => url.searchParams.has(key))) return;
+        for (const key of WATCH_PARAMS) url.searchParams.delete(key);
+        const search = url.searchParams.toString();
+        window.history.replaceState(null, '', `${url.pathname}${search ? `?${search}` : ''}${url.hash}`);
+    } catch {
+        /* ignore */
+    }
+}
 
 export default function FramexDeepLink() {
     const play = useFramexStore((s) => s.play);
-    const request = useFramexStore((s) => s.request);
+    const openedRef = useRef(false);
 
     useEffect(() => {
+        if (openedRef.current) return;
         const params = new URLSearchParams(window.location.search);
         const id = params.get('watch');
         if (!id) return;
-        if (request?.id === id) return;
+        openedRef.current = true;
 
         const type = params.get('type') === 'tv' ? 'tv' : 'movie';
         const season = Number(params.get('season') || '1');
         const episode = Number(params.get('episode') || '1');
         const provider = params.get('provider') || undefined;
+
+        // Drop the query so a refresh (or closing the player) does not reopen it.
+        stripWatchParams();
 
         // Resolve a display title from the metadata bridge before opening.
         const path = type === 'tv' ? `meta?id=${id}&type=tv&season=${season}&episode=${episode}` : `meta?id=${id}&type=movie`;
@@ -53,7 +75,7 @@ export default function FramexDeepLink() {
                     provider,
                 });
             });
-    }, [play, request?.id]);
+    }, [play]);
 
     return null;
 }

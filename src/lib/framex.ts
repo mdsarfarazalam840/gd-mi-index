@@ -146,6 +146,12 @@ export interface FramexEmbedOptions {
     muted?: boolean;
     /** Accent colour as 6 hex digits without the `#`. */
     color?: string;
+    /** Show the Skip Intro / Recap / Outro pill (embed default: on). */
+    skipIntro?: boolean;
+    /** Auto-skip intros without the pill. */
+    autoskip?: boolean;
+    /** Fallback subtitle language code (e.g. 'en'). */
+    defaultSub?: string;
 }
 
 /** Build the official embed URL for a title, optionally on a mirror origin. */
@@ -168,6 +174,9 @@ export function framexEmbedUrl(options: FramexEmbedOptions, originIndex: number 
         params.set('episodeSelector', '1');
         params.set('nextEpisode', '1');
     }
+    if (options.skipIntro === false) params.set('skipIntro', '0');
+    if (options.autoskip) params.set('autoskip', '1');
+    if (options.defaultSub) params.set('defaultSub', options.defaultSub);
 
     // We keep our own resume position (`t`). When there is one, turn the
     // embed's own history off so the two cannot disagree; otherwise leave its
