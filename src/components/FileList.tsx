@@ -1,11 +1,12 @@
 'use client';
 
-import { Download, Eye, Clock } from 'lucide-react';
+import { Download, Eye, Star } from 'lucide-react';
 import { DriveFile } from '@/types';
 import { formatFileSize, formatDate, getFileIcon, isFolder, isImage, isVideo } from '@/utils/fileHelpers';
 import { useUIStore } from '@/store/useUIStore';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useRef, useCallback, memo } from 'react';
+import { useRef, useCallback, useMemo, memo } from 'react';
+import { useWatchHistory, useMyList, toggleMyListEntry, getLegacyResumeMap, formatPlayhead, type WatchEntry } from '@/lib/user-library';
 
 interface FileListProps {
     files: DriveFile[];
@@ -24,6 +25,9 @@ const FileRow = memo(function FileRow({
     onFileClick,
     onPreview,
     onDownload,
+    watch,
+    pinned,
+    onTogglePin,
 }: {
     file: DriveFile;
     index: number;
@@ -32,8 +36,14 @@ const FileRow = memo(function FileRow({
     onFileClick: (file: DriveFile) => void;
     onPreview: (e: React.MouseEvent, file: DriveFile) => void;
     onDownload: (e: React.MouseEvent, file: DriveFile) => void;
+    watch?: WatchEntry;
+    pinned?: boolean;
+    onTogglePin?: () => void;
 }) {
     const canPreview = isImage(file.mimeType) || isVideo(file.mimeType);
+    const progressPct = watch && watch.duration && watch.duration > 0
+        ? Math.max(0, Math.min(100, (watch.time / watch.duration) * 100))
+        : 0;
 
     return (
         <tr
@@ -47,6 +57,19 @@ const FileRow = memo(function FileRow({
                     </span>
                     <div className="min-w-0 flex-1">
                         <p className="font-medium truncate group-hover:text-primary smooth-transition">{file.name}</p>
+                        {watch && watch.time > 0 && (
+                            <div className="mt-1 flex items-center gap-2">
+                                <div className="h-1 w-28 rounded-full bg-white/10 overflow-hidden">
+                                    <div
+                                        className="h-full bg-primary"
+                                        style={{ width: progressPct > 0 ? `${progressPct}%` : '100%' }}
+                                    />
+                                </div>
+                                <span className="text-[11px] text-primary tabular-nums">
+                                    {formatPlayhead(watch.time)}
+                                </span>
+                            </div>
+                        )}
                         <p className="text-xs text-muted-foreground/80 md:hidden">
                             {file.size && formatFileSize(file.size)}
                         </p>
@@ -63,11 +86,30 @@ const FileRow = memo(function FileRow({
             </td>
 
             <td className={`p-4 text-sm text-muted-foreground/80 ${viewMode === 'details' ? '' : 'hidden'}`}>
-                {file.modifiedTime ? formatDate(file.modifiedTime) : '-'}
+                {/* Rendered in the viewer's local timezone, which the server
+                    cannot know — keep the mismatch from tripping hydration. */}
+                <span suppressHydrationWarning>{file.modifiedTime ? formatDate(file.modifiedTime) : '-'}</span>
             </td>
 
             <td className="p-4">
-                <div className="flex items-center justify-end gap-2 opacity-0 group-hover:opacity-100 smooth-transition">
+                <div className="flex items-center justify-end gap-2 smooth-transition">
+                    {onTogglePin && (
+                        <button
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                onTogglePin();
+                            }}
+                            className={`p-2 rounded-full smooth-transition border ${pinned
+                                ? 'bg-amber-400/90 text-black border-amber-300'
+                                : 'opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-amber-300 border-white/10 hover:bg-white/10'}`}
+                            title={pinned ? 'Remove from My List' : 'Add to My List'}
+                            aria-label={pinned ? 'Remove from My List' : 'Add to My List'}
+                        >
+                            <Star className="h-4 w-4" fill={pinned ? 'currentColor' : 'none'} />
+                        </button>
+                    )}
+
+                    <span className="flex items-center gap-2 opacity-0 group-hover:opacity-100 smooth-transition">
                     {canPreview && (
                         <button
                             onClick={(e) => onPreview(e, file)}
@@ -87,6 +129,7 @@ const FileRow = memo(function FileRow({
                             <Download className="h-4 w-4" />
                         </button>
                     )}
+                    </span>
                 </div>
             </td>
         </tr>
@@ -96,6 +139,24 @@ const FileRow = memo(function FileRow({
 export default function FileList({ files, onFileClick, viewMode = 'list' }: FileListProps) {
     const { setCurrentMediaFile, setImageViewerOpen, setVideoPlayerOpen } = useUIStore();
     const tbodyRef = useRef<HTMLTableSectionElement>(null);
+    const watchHistory = useWatchHistory();
+    const myList = useMyList();
+    const watchByFile = useMemo(() => {
+        const map = new Map<string, WatchEntry>();
+        for (const entry of watchHistory) {
+            if (entry.kind === 'drive') map.set(entry.id, entry);
+        }
+        return map;
+    }, [watchHistory]);
+    const pinnedIds = useMemo(
+        () => new Set(myList.filter((entry) => entry.kind === 'drive').map((entry) => entry.id)),
+        [myList]
+    );
+    // Progress saved by the old player (`vid_progress_<id>` numbers without a
+    // title or duration) — still worth a resume hint on the card.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const legacyResume = useMemo(() => getLegacyResumeMap(), [watchHistory]);
+    const watchFor = (id: string) => watchByFile.get(id) ?? (legacyResume[id] ? ({ kind: 'drive', id, title: '', time: legacyResume[id], updatedAt: 0 } as WatchEntry) : undefined);
 
     const handlePreview = useCallback((e: React.MouseEvent, file: DriveFile) => {
         e.stopPropagation();
@@ -166,6 +227,18 @@ export default function FileList({ files, onFileClick, viewMode = 'list' }: File
                                     onFileClick={onFileClick}
                                     onPreview={handlePreview}
                                     onDownload={handleDownload}
+                                    watch={watchFor(file.id)}
+                                    pinned={pinnedIds.has(file.id)}
+                                    onTogglePin={() =>
+                                        toggleMyListEntry({
+                                            kind: 'drive',
+                                            id: file.id,
+                                            title: file.name,
+                                            mimeType: file.mimeType,
+                                            poster: file.thumbnailLink,
+                                            size: file.size,
+                                        })
+                                    }
                                 />
                             );
                         })}

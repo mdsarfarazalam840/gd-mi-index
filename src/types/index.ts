@@ -31,7 +31,8 @@ export interface SearchFilters {
 
 export interface FileStore {
     files: DriveFile[];
-    nextPageToken: string | null;
+    /** 0-based index of the page currently displayed (client-side pagination). */
+    currentPage: number;
     currentFolder: string | null;
     breadcrumbs: BreadcrumbItem[];
     viewMode: ViewMode;
@@ -40,8 +41,9 @@ export interface FileStore {
     searchQuery: string;
     filters: SearchFilters;
     selectedFiles: string[];
-    setFiles: (files: DriveFile[], nextPageToken?: string | null) => void;
-    appendFiles: (files: DriveFile[], nextPageToken?: string | null) => void;
+    setFiles: (files: DriveFile[]) => void;
+    setPage: (pageIndex: number) => void;
+    resetPagination: () => void;
     setCurrentFolder: (folderId: string | null) => void;
     setBreadcrumbs: (breadcrumbs: BreadcrumbItem[]) => void;
     setViewMode: (mode: 'grid' | 'list' | 'details') => void;

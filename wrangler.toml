@@ -7,19 +7,16 @@ compatibility_flags = ["nodejs_compat"]
 pages_build_output_dir = ".vercel/output/static"
 
 # ──────────────────────────────────────────────
-# Development Environment
+# Preview Environment
+# Pages only supports the named environments
+# "preview" and "production" ("dev" is invalid
+# and fails `wrangler pages deploy` in CI).
 # ──────────────────────────────────────────────
-[env.dev]
-name = "gd-mi-index-dev"
-
-[env.dev.vars]
+[env.preview.vars]
 ENVIRONMENT = "development"
 
 # ──────────────────────────────────────────────
 # Production Environment
 # ──────────────────────────────────────────────
-[env.production]
-name = "gd-mi-index"
-
 [env.production.vars]
 ENVIRONMENT = "production"

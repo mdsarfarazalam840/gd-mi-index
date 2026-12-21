@@ -1,29 +1,93 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { driveClient } from '@/lib/google-drive';
 
-export async function GET(request: NextRequest) {
-    try {
-        const searchParams = request.nextUrl.searchParams;
-        const folderId = searchParams.get('folderId') || 'root';
-        const pageToken = searchParams.get('pageToken') || undefined;
+export const runtime = 'edge';
 
-        console.log('API /files Request - Env Check:', {
-            hasClientId: !!process.env.GOOGLE_CLIENT_ID,
-            hasClientSecret: !!process.env.GOOGLE_CLIENT_SECRET,
-            hasRefreshToken: !!process.env.GOOGLE_REFRESH_TOKEN,
-            hasAccessToken: !!process.env.GOOGLE_ACCESS_TOKEN,
+// Cache-Control for the listing: short edge/browser TTL with stale-while-revalidate.
+const LISTING_CACHE_CONTROL = 'public, max-age=60, stale-while-revalidate=300';
+
+/** Cloudflare's Cache API (`caches.default`) — undefined outside Workers. */
+function edgeCache(): Cache | null {
+    try {
+        const store = (globalThis as unknown as { caches?: { default?: Cache } }).caches;
+        return store?.default ?? null;
+    } catch {
+        return null;
+    }
+}
+
+export async function GET(request: NextRequest) {
+    const searchParams = request.nextUrl.searchParams;
+    const folderId = searchParams.get('folderId') || 'root';
+
+    // A cold isolate otherwise pays a full Drive round-trip for every listing
+    // request; the edge cache answers from the colo in a few milliseconds.
+    const cache = edgeCache();
+    const cacheKey = new Request(
+        `https://gd-cache.invalid/api/files?folderId=${encodeURIComponent(folderId)}`,
+        { method: 'GET' }
+    );
+
+    if (cache) {
+        try {
+            const hit = await cache.match(cacheKey);
+            if (hit) {
+                return new NextResponse(hit.body, {
+                    status: 200,
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Cache-Control': LISTING_CACHE_CONTROL,
+                        'X-Edge-Cache': 'HIT',
+                    },
+                });
+            }
+        } catch {
+            /* cache read failure is non-fatal */
+        }
+    }
+
+    try {
+        // Walk all Drive pages to get the complete folder listing.
+        // Client-side filtering and pagination over the full set ensures
+        // filters work from page 1 and the last page is known.
+        const allFiles = [];
+        let pageToken: string | undefined = undefined;
+
+        do {
+            const { files, nextPageToken } = await driveClient.listFiles(folderId, pageToken, 1000);
+            allFiles.push(...files);
+            pageToken = nextPageToken || undefined;
+        } while (pageToken);
+
+        const body = JSON.stringify({
+            success: true,
+            data: allFiles,
+            count: allFiles.length,
         });
 
-        // User requested loading 10 files at a time
-        const pageSize = parseInt(searchParams.get('pageSize') || '10');
+        if (cache) {
+            try {
+                await cache.put(
+                    cacheKey,
+                    new Response(body, {
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Cache-Control': 'public, max-age=60',
+                        },
+                    })
+                );
+            } catch {
+                /* cache write is best-effort */
+            }
+        }
 
-        const { files, nextPageToken } = await driveClient.listFiles(folderId, pageToken, pageSize);
-
-        return NextResponse.json({
-            success: true,
-            data: files,
-            nextPageToken,
-            count: files.length,
+        return new NextResponse(body, {
+            status: 200,
+            headers: {
+                'Content-Type': 'application/json',
+                'Cache-Control': LISTING_CACHE_CONTROL,
+                'X-Edge-Cache': cache ? 'MISS' : 'OFF',
+            },
         });
     } catch (error: any) {
         console.error('Error fetching files:', error);

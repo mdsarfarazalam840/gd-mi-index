@@ -2,6 +2,10 @@ import { create } from 'zustand';
 import { FileStore } from '@/types';
 
 export const useFileStore = create<FileStore>((set) => ({
+    // `files` holds the COMPLETE listing for the current folder (all Drive
+    // pages walked server-side). Filtering, sorting and pagination are all
+    // done client-side over this full set, so filters apply from page 1 and
+    // the last page is always known.
     files: [],
     currentFolder: null,
     breadcrumbs: [{ id: 'root', name: 'Home' }],
@@ -11,17 +15,22 @@ export const useFileStore = create<FileStore>((set) => ({
     searchQuery: '',
     filters: { query: '' },
     selectedFiles: [],
-    nextPageToken: null,
 
-    setFiles: (files, nextPageToken) => set({ files, nextPageToken: nextPageToken || null }),
+    // 0-based index of the page currently displayed.
+    currentPage: 0,
 
-    appendFiles: (newFiles, nextPageToken) =>
-        set((state) => ({
-            files: [...state.files, ...newFiles],
-            nextPageToken: nextPageToken || null
-        })),
+    setFiles: (files) => set({ files }),
 
-    setCurrentFolder: (folderId) => set({ currentFolder: folderId, files: [], nextPageToken: null }),
+    setPage: (pageIndex) => set({ currentPage: pageIndex }),
+
+    resetPagination: () => set({ currentPage: 0 }),
+
+    setCurrentFolder: (folderId) =>
+        set({
+            currentFolder: folderId,
+            files: [],
+            currentPage: 0,
+        }),
 
     setBreadcrumbs: (breadcrumbs) => set({ breadcrumbs }),
 
@@ -39,6 +48,9 @@ export const useFileStore = create<FileStore>((set) => ({
 
     setFilters: (filters) =>
         set((state) => ({
+            // Any filter change resets to the first page so results are visible
+            // from page 1 rather than stranded on a later page.
+            currentPage: 0,
             filters: { ...state.filters, ...filters },
         })),
 

@@ -1,5 +1,4 @@
 import { FILE_TYPE_ICONS, FILE_CATEGORIES } from './constants';
-import { format } from 'date-fns';
 
 /**
  * Format bytes to human-readable file size
@@ -72,7 +71,10 @@ export function formatDate(dateString: string | undefined): string {
     if (!dateString) return 'Unknown';
 
     try {
-        return format(new Date(dateString), 'MMM dd, yyyy HH:mm');
+        return new Intl.DateTimeFormat('en-US', {
+            year: 'numeric', month: 'short', day: '2-digit',
+            hour: '2-digit', minute: '2-digit', hour12: false,
+        }).format(new Date(dateString));
     } catch {
         return 'Invalid date';
     }

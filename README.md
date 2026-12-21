@@ -5,7 +5,7 @@ A modern, feature-rich Google Drive index application built with Next.js 15, Typ
 ![GD-Index](https://img.shields.io/badge/Next.js-15-black?style=flat-square&logo=next.js)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-blue?style=flat-square&logo=typescript)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind-3.4-38bdf8?style=flat-square&logo=tailwind-css)
-![Vercel](https://img.shields.io/badge/Deploy-Vercel-black?style=flat-square&logo=vercel)
+![Cloudflare Pages](https://img.shields.io/badge/Deploy-Cloudflare%20Pages-f38020?style=flat-square&logo=cloudflare)
 
 ## ✨ Features
 
@@ -16,9 +16,16 @@ A modern, feature-rich Google Drive index application built with Next.js 15, Typ
 - **Advanced Filtering**: Filter by file type (images, videos, documents, etc.)
 - **Flexible Sorting**: Sort by name, size, or date (ascending/descending)
 
+### 🧠 Media-Aware Library
+- **Quality badges**: filenames are parsed (scene-style names) into resolution, codec + bit depth, HDR, fps, audio layout, languages, year, S/E — shown as chips on each video card
+- **Quick filter chips**: one tap narrows the folder by 4K / 1080p / HEVC / AVC / 10-bit / 60fps / Multi-audio / Hindi / English … with live counts (AND across active chips)
+- **Versions**: different releases of the same title (same parsed title + year, or same S/E) are grouped in a "Versions" sheet to pick the best copy
+- **Continue Watching**: every Drive video and frameX title writes a playhead (throttled) and appears in a home shelf with a progress bar, time left and one-click resume; **My List** pins files/folders/titles to a second shelf and cards show a progress bar + star
+
 ### 🖼️ Media Viewing
 - **Image Viewer**: Full-screen lightbox with zoom, pan, and gallery navigation
 - **Video Player**: Custom video player with playback controls, volume, and fullscreen
+- **Subtitles & Tracks**: Extract and render embedded ASS/SSA/SRT subtitles on demand, pick between subtitle tracks, and switch audio tracks where the browser supports it — all client-side
 - **Smooth Streaming**: No buffering issues with optimized video delivery
 - **Keyboard Shortcuts**: Navigate efficiently with keyboard controls
 
@@ -35,21 +42,24 @@ A modern, feature-rich Google Drive index application built with Next.js 15, Typ
 
 ## 🚀 Tech Stack
 
-- **Frontend**: Next.js 15 (App Router), React 19, TypeScript
-- **Styling**: Tailwind CSS, Custom CSS variables
+- **Frontend**: Next.js 15 (App Router, RSC), React 18, TypeScript
+- **Styling**: Tailwind CSS 3.4, HSL CSS-variable tokens, `next-themes`
 - **State Management**: Zustand
-- **UI Components**: Radix UI primitives
 - **Icons**: Lucide React
-- **Deployment**: Vercel (zero-config)
-- **Video Player**: Native HTML5 video
+- **Runtime**: Cloudflare Pages/Workers **edge** (`runtime = 'edge'` on every API route)
+- **Drive access**: Google Drive REST v3 over `fetch` + OAuth refresh-token flow (no `googleapis`)
+- **Streaming**: HTTP Range → 206 byte-proxy (no server transcoding)
+- **Video Player**: video.js (lazy-loaded)
 - **Image Viewer**: Custom lightbox implementation
+- **Client media**: `@ffmpeg/ffmpeg` (single-threaded) + `libass-wasm` for on-demand subtitle extraction/rendering, and `web-demuxer` for audio/subtitle track enumeration
+- **Deployment**: Cloudflare Pages via `@cloudflare/next-on-pages`
 
 ## 📦 Installation
 
 ### Prerequisites
 
-- Node.js 18+ and npm 9+
-- Google Cloud Project with Drive API enabled (for production)
+- Node.js 20+ and npm 9+
+- Google Cloud Project with Drive API enabled + an OAuth **refresh token**
 
 ### Local Development
 
@@ -63,20 +73,23 @@ A modern, feature-rich Google Drive index application built with Next.js 15, Typ
    ```bash
    npm install
    ```
+   > `postinstall` runs `scripts/copy-libass.mjs`, which copies the libass-wasm
+   > worker + wasm into `public/libass/` (used for client-side subtitle rendering).
 
 3. **Set up environment variables**
-   ```bash
-   cp .env.example .env
-   ```
-   
-   Edit `.env` with your configuration:
+
+   For local dev, put these in `.env` (or `.dev.vars` for `wrangler pages dev`):
    ```env
    GOOGLE_CLIENT_ID=your_client_id
    GOOGLE_CLIENT_SECRET=your_secret
+   GOOGLE_REFRESH_TOKEN=your_refresh_token
    GOOGLE_REDIRECT_URI=http://localhost:3000/api/auth/callback
-   NEXTAUTH_URL=http://localhost:3000
-   NEXTAUTH_SECRET=your_secret_key
+   # Optional: restrict CORS on /api/* to a single origin
+   ALLOWED_ORIGIN=http://localhost:3000
    ```
+   > There is **no NextAuth** — the app is login-free. The only server credential
+   > is the Google OAuth refresh token; the edge client mints access tokens from it.
+   > If you don't have a refresh token yet, run the one-time `/api/auth` flow.
 
 4. **Run development server**
    ```bash
@@ -109,65 +122,62 @@ A modern, feature-rich Google Drive index application built with Next.js 15, Typ
 2. Select "Web application"
 3. Add authorized redirect URIs:
    - `http://localhost:3000/api/auth/callback` (development)
-   - `https://your-domain.vercel.app/api/auth/callback` (production)
+   - `https://your-project.pages.dev/api/auth/callback` (production)
 4. Save your Client ID and Client Secret
 
-### Step 4: Update Environment Variables
+### Step 4: Mint a Refresh Token
 
-Add your credentials to `.env`:
+Run the app locally (or the deployed one-time `/api/auth` flow) and authorize with
+the Google account that owns the shared Drive. Capture the returned **refresh
+token** — this is the single durable server credential. The edge client exchanges
+it for short-lived access tokens on every request; there is no user login.
+
+### Step 5: Set Environment Variables
+
+Add your credentials to `.env` (local) or Cloudflare Pages env vars (production):
 ```env
 GOOGLE_CLIENT_ID=your_client_id_here
 GOOGLE_CLIENT_SECRET=your_client_secret_here
+GOOGLE_REFRESH_TOKEN=your_refresh_token_here
 ```
 
-## 🌐 Deployment to Vercel
+## 🌐 Deployment to Cloudflare Pages
 
-### Quick Deploy
+The app is deployed **100% free (no credit card)** to Cloudflare Pages/Workers on
+the edge runtime. See **[DEPLOYMENT.md](./DEPLOYMENT.md)** for the full CI/CD guide
+(GitHub Actions + manual approval gate); the essentials:
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/your-username/gd-index)
+### Build settings
 
-### Manual Deployment
+| Setting | Value |
+|---------|-------|
+| Framework preset | Next.js |
+| Build command | `npx @cloudflare/next-on-pages@1` |
+| Build output directory | `.vercel/output/static` |
+| Node version | 20 (`NODE_VERSION=20`) |
 
-1. **Push code to GitHub**
-   ```bash
-   git init
-   git add .
-   git commit -m "Initial commit"
-   git remote add origin <your-repo-url>
-   git push -u origin main
+The `postinstall` hook (`scripts/copy-libass.mjs`) vendors the libass-wasm worker
++ wasm into `public/libass/` during the build, so client-side subtitle rendering
+works in production.
+
+### Steps
+
+1. **Push code to GitHub.**
+2. **Connect the repo** in the Cloudflare dashboard: **Workers & Pages → Create →
+   Pages → Connect to Git**, and apply the build settings above.
+3. **Set runtime secrets** in **Settings → Environment Variables** (Production +
+   Preview) — these are runtime-only; the build needs none of them:
    ```
+   GOOGLE_CLIENT_ID=your_google_client_id
+   GOOGLE_CLIENT_SECRET=your_google_client_secret
+   GOOGLE_REFRESH_TOKEN=your_google_refresh_token
+   GOOGLE_REDIRECT_URI=https://your-project.pages.dev/api/auth/callback
+   ALLOWED_ORIGIN=https://your-project.pages.dev
+   ```
+4. **Deploy** — your app goes live at `https://your-project.pages.dev` with auto HTTPS.
 
-2. **Import to Vercel**
-   - Visit [vercel.com](https://vercel.com)
-   - Click "Import Project"
-   - Select your GitHub repository
-   - Configure project settings (default settings work fine)
-
-3. **Set Environment Variables**
-   - Go to Project Settings → Environment Variables
-   - Add all variables from your `.env` file
-   - Set for Production, Preview, and Development environments
-
-4. **Deploy**
-   - Click "Deploy"
-   - Vercel will build and deploy your application
-   - Your app will be live at `https://your-project.vercel.app`
-
-### Environment Variables for Vercel
-
-Required environment variables:
-```
-GOOGLE_CLIENT_ID=your_google_client_id
-GOOGLE_CLIENT_SECRET=your_google_client_secret
-GOOGLE_REDIRECT_URI=https://your-app.vercel.app/api/auth/callback
-NEXTAUTH_URL=https://your-app.vercel.app
-NEXTAUTH_SECRET=your_generated_secret
-```
-
-Generate `NEXTAUTH_SECRET`:
-```bash
-openssl rand -base64 32
-```
+> There is **no NextAuth** — `NEXTAUTH_URL` / `NEXTAUTH_SECRET` are not used.
+> For local `wrangler pages dev`, put the same secrets in a gitignored `.dev.vars`.
 
 ## 📁 Project Structure
 
@@ -175,11 +185,12 @@ openssl rand -base64 32
 gd-index/
 ├── src/
 │   ├── app/
-│   │   ├── api/              # API routes
+│   │   ├── api/              # API routes (all edge runtime)
+│   │   │   ├── auth/         # One-time OAuth flow + callback
 │   │   │   ├── files/        # List files endpoint
 │   │   │   ├── search/       # Search endpoint
-│   │   │   ├── download/     # Download endpoint
-│   │   │   └── stream/       # Video streaming endpoint
+│   │   │   ├── download/     # Download endpoint ([fileId])
+│   │   │   └── stream/       # Range video streaming ([fileId])
 │   │   ├── globals.css       # Global styles
 │   │   ├── layout.tsx        # Root layout
 │   │   └── page.tsx          # Main application page
@@ -192,24 +203,30 @@ gd-index/
 │   │   ├── FileGrid.tsx
 │   │   ├── FileList.tsx
 │   │   ├── ImageViewer.tsx
-│   │   └── VideoPlayer.tsx
+│   │   └── VideoPlayer.tsx   # video.js + client-side subtitle overlay
 │   ├── lib/
-│   │   ├── google-drive.ts   # Google Drive API client
-│   │   └── utils.ts          # Utility functions
+│   │   ├── google-drive.ts       # Google Drive REST v3 client (fetch/OAuth)
+│   │   ├── cache.ts              # In-memory L1 cache
+│   │   ├── subtitle-extractor.ts # ffmpeg.wasm ASS/VTT + font extraction
+│   │   ├── media-tracks.ts       # web-demuxer audio/subtitle track enumeration
+│   │   └── utils.ts              # Utility functions
 │   ├── store/                # Zustand stores
 │   │   ├── useFileStore.ts
 │   │   └── useUIStore.ts
 │   ├── types/                # TypeScript types
-│   │   └── index.ts
+│   │   ├── index.ts
+│   │   └── libass-wasm.d.ts  # SubtitlesOctopus type shim
 │   └── utils/                # Helper functions
 │       ├── constants.ts
 │       └── fileHelpers.ts
-├── public/                   # Static assets
+├── scripts/
+│   └── copy-libass.mjs       # Vendors libass-wasm worker/wasm → public/libass/
+├── public/                   # Static assets (+ generated public/libass/)
 ├── .env.example              # Environment variables template
 ├── next.config.ts            # Next.js configuration
 ├── tailwind.config.ts        # Tailwind CSS configuration
 ├── tsconfig.json             # TypeScript configuration
-├── vercel.json               # Vercel deployment config
+├── wrangler.toml             # Cloudflare Pages deployment config
 └── package.json              # Dependencies
 ```
 
@@ -292,23 +309,28 @@ Edit `src/utils/constants.ts` to change file type icons and categories.
 
 ### Build errors
 - Run `npm install` to ensure all dependencies are installed
-- Check Node.js version (18+ required)
+- Check Node.js version (20+ required)
 - Clear `.next` folder and rebuild
 
 ## 📝 Development Notes
 
 ### Current Implementation
-- Uses mock data for initial development and testing
-- Ready for Google Drive API integration
-- All UI components are fully functional
+- Live Google Drive REST v3 integration (no mock data) — login-free, refresh-token based
+- All `/api/*` routes run on the Cloudflare **edge runtime**
+- Range-based (206) video streaming via a server byte-proxy
+- CDN `Cache-Control` headers + an in-memory L1 cache (`src/lib/cache.ts`)
+- Client-side subtitle rendering (ffmpeg.wasm extraction + libass-wasm overlay) —
+  fully lazy-loaded, no `SharedArrayBuffer` / cross-origin isolation required
+- Selectable audio/subtitle tracks: `web-demuxer` probes the container header
+  (HTTP-range reads, no full download) to enumerate tracks; the player lets you
+  pick a subtitle track to extract and switch native audio tracks where the
+  browser exposes them (also lazy-loaded, isolation-free)
 
 ### Production Considerations
-- Replace mock Google Drive client with real API implementation
-- Add authentication flow
-- Implement proper error handling
-- Add rate limiting
-- Set up caching strategy (Redis recommended)
-- Implement pagination for large directories
+- Keep OAuth secrets as Cloudflare-encrypted env vars / `wrangler` secrets (never commit)
+- Restrict CORS with `ALLOWED_ORIGIN` (no `Access-Control-Allow-Origin: *`)
+- Optional: promote the L1 cache to Cloudflare KV for cross-request persistence
+- Pagination is already implemented (`pageSize` 50)
 
 ## 🤝 Contributing
 
@@ -321,7 +343,7 @@ MIT License - feel free to use this project for personal or commercial purposes.
 ## 🙏 Acknowledgments
 
 - Next.js team for the amazing framework
-- Vercel for seamless deployment
+- Cloudflare Pages/Workers for free edge hosting
 - Radix UI for accessible components
 - Unsplash for sample images
 

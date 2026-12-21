@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { driveClient } from '@/lib/google-drive';
 
+export const runtime = 'edge';
+
 /**
  * GET /api/auth
  * Returns the OAuth authorization URL
