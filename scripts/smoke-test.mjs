@@ -286,7 +286,6 @@ async function main() {
         check('POST /api/share creates a link',
             create.res.status === 200 && created.success === true && typeof created.token === 'string',
             'status ' + create.res.status);
-        await create.res.body?.cancel?.();
 
         if (created.token) {
             // Anonymous access (no session cookie) must work for the viewer and bytes.
