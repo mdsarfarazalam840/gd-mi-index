@@ -1,13 +1,30 @@
 'use client';
 
-import { X, Download, Maximize, Minimize, Captions, Loader2, AudioLines, Check, Volume2, VolumeX, Play, Pause, SkipBack, SkipForward, AlertTriangle } from 'lucide-react';
+import { X, Download, Maximize, Minimize, Captions, Loader2, AudioLines, Check, Volume2, VolumeX, Play, Pause, SkipBack, SkipForward, AlertTriangle, Repeat, HelpCircle, PictureInPicture2 } from 'lucide-react';
 import { useUIStore } from '@/store/useUIStore';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MoviPlayer as MoviPlayerType, PlayerState, AudioTrack as MoviAudioTrack, SubtitleTrack } from 'movi-player/player';
 import type { MediaTrack } from '@/lib/media-tracks';
 import { prefersNativeEngine } from '@/lib/media-engine';
+import { mediaBadges, parseMediaName } from '@/lib/media-meta';
+import { getPrefs, prefsKeyFor, savePrefs, trackLabel } from '@/lib/playback-prefs';
 import { recordWatch, removeWatchEntry } from '@/lib/user-library';
 import type { DriveFile } from '@/types';
+
+const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
+const SHORTCUTS: Array<[string, string]> = [
+    ['Space / K', 'Play / pause'],
+    ['← / →', 'Seek 10 seconds'],
+    ['↑ / ↓', 'Volume'],
+    ['F', 'Fullscreen'],
+    ['M', 'Mute'],
+    ['< / >', 'Playback speed'],
+    ['A / B buttons', 'A-B loop'],
+    ['P', 'Picture-in-picture (native engine)'],
+    ['?', 'This help'],
+    ['Esc', 'Close player'],
+];
 
 // movi-player (FFmpeg WASM, ~11 MB) is imported dynamically inside the player
 // effect — only files that actually need that engine pay for it.
@@ -97,6 +114,23 @@ export default function VideoPlayerMovi() {
     const [activeSubtitleTrackId, setActiveSubtitleTrackId] = useState<number | null>(null);
     const [subMenuOpen, setSubMenuOpen] = useState(false);
 
+    // Playback polish: speed, chapters, A-B loop, PiP, shortcut help.
+    const [playbackRate, setPlaybackRate] = useState(1);
+    const [rateMenuOpen, setRateMenuOpen] = useState(false);
+    const [chapters, setChapters] = useState<Array<{ title: string; start: number; end: number }>>([]);
+    const [loopA, setLoopA] = useState<number | null>(null);
+    const [loopB, setLoopB] = useState<number | null>(null);
+    const loopRef = useRef<{ a: number | null; b: number | null }>({ a: null, b: null });
+    const [showHelp, setShowHelp] = useState(false);
+    const [pipActive, setPipActive] = useState(false);
+    const playbackRateRef = useRef(1);
+    const prefsKey = useMemo(() => prefsKeyFor(currentMediaFile), [currentMediaFile]);
+    const mediaBadgeList = useMemo(() => {
+        if (!currentMediaFile) return [];
+        const meta = parseMediaName(currentMediaFile.name);
+        return meta.hasMediaInfo ? mediaBadges(meta, 3) : [];
+    }, [currentMediaFile]);
+
     const scheduleHideControls = useCallback(() => {
         if (controlsTimerRef.current) clearTimeout(controlsTimerRef.current);
         controlsTimerRef.current = setTimeout(() => {
@@ -111,6 +145,53 @@ export default function VideoPlayerMovi() {
         scheduleHideControls();
     }, [scheduleHideControls]);
 
+    const applyPlaybackRate = useCallback(
+        (rate: number) => {
+            const clamped = Math.max(0.25, Math.min(3, Math.round(rate * 100) / 100));
+            playbackRateRef.current = clamped;
+            setPlaybackRate(clamped);
+            setRateMenuOpen(false);
+            try {
+                playerRef.current?.setPlaybackRate(clamped);
+            } catch {
+                /* engine not ready yet */
+            }
+            const video = nativeVideoRef.current;
+            if (video) {
+                try {
+                    video.playbackRate = clamped;
+                } catch {
+                    /* ignore */
+                }
+            }
+            savePrefs(prefsKey, { rate: clamped });
+        },
+        [prefsKey]
+    );
+
+    const togglePip = useCallback(async () => {
+        const video = nativeVideoRef.current;
+        if (!video || typeof document === 'undefined' || !document.pictureInPictureEnabled) return;
+        try {
+            if (document.pictureInPictureElement) await document.exitPictureInPicture();
+            else await video.requestPictureInPicture();
+            setPipActive(Boolean(document.pictureInPictureElement));
+        } catch (error) {
+            console.warn('Picture-in-picture failed:', error);
+        }
+    }, []);
+
+    const toggleLoopPoint = useCallback((which: 'a' | 'b') => {
+        const next = { ...loopRef.current };
+        next[which] = next[which] === null ? currentTimeRef.current : null;
+        if (next.a !== null && next.b !== null && next.b <= next.a) {
+            [next.a, next.b] = [next.b, next.a];
+        }
+        loopRef.current = next;
+        setLoopA(next.a);
+        setLoopB(next.b);
+    }, []);
+
     // Fresh state per file: crash budget, resume position, seek queue.
     useEffect(() => {
         if (!videoPlayerOpen || !currentMediaFile) return;
@@ -120,6 +201,13 @@ export default function VideoPlayerMovi() {
         currentTimeRef.current = 0;
         nativeToMoviRef.current = false;
         moviToNativeRef.current = false;
+        loopRef.current = { a: null, b: null };
+        setLoopA(null);
+        setLoopB(null);
+        setChapters([]);
+        setRateMenuOpen(false);
+        setShowHelp(false);
+        setPipActive(false);
     }, [videoPlayerOpen, currentMediaFile]);
 
     /**
@@ -226,6 +314,18 @@ export default function VideoPlayerMovi() {
             });
             playerRef.current = player;
 
+            // Speed the viewer last used for this title.
+            const initialPrefs = getPrefs(prefsKeyFor(currentMediaFile));
+            if (initialPrefs.rate && initialPrefs.rate !== 1) {
+                playbackRateRef.current = initialPrefs.rate;
+                setPlaybackRate(initialPrefs.rate);
+                try {
+                    player.setPlaybackRate(initialPrefs.rate);
+                } catch {
+                    /* ignore */
+                }
+            }
+
             if (subtitleOverlayRef.current) {
                 player.setSubtitleOverlay(subtitleOverlayRef.current);
             }
@@ -271,11 +371,39 @@ export default function VideoPlayerMovi() {
                 if (recoveryRef.current.attempts > 0 && time > recoveryRef.current.resumeAt + 20) {
                     recoveryRef.current.attempts = 0;
                 }
+                // A-B loop: jump back to A once the playhead reaches B.
+                const loop = loopRef.current;
+                if (loop.a !== null && loop.b !== null && time >= loop.b) {
+                    void performSeek(loop.a);
+                }
             });
+
+            // Chapters may only be known once container metadata has landed, so
+            // read them opportunistically instead of once after load().
+            let chaptersLoaded = false;
+            const readChapters = () => {
+                if (chaptersLoaded) return;
+                try {
+                    const list = player.getChapters?.();
+                    if (Array.isArray(list) && list.length > 0) {
+                        chaptersLoaded = true;
+                        setChapters(
+                            list.map((chapter) => ({
+                                title: chapter.title || '',
+                                start: chapter.start,
+                                end: chapter.end,
+                            }))
+                        );
+                    }
+                } catch {
+                    /* container carries no chapters */
+                }
+            };
 
             player.on('durationChange', (dur) => {
                 durationRef.current = dur;
                 setDuration(dur);
+                readChapters();
             });
 
             player.on('tracksChange', () => {
@@ -288,6 +416,7 @@ export default function VideoPlayerMovi() {
                     activeAudioTrackIdRef.current = audio[0].id;
                     setActiveAudioTrackId(audio[0].id);
                 }
+                readChapters();
             });
 
             player.on('error', (err) => {
@@ -321,9 +450,43 @@ export default function VideoPlayerMovi() {
                     setAudioTracks(audio);
                     setSubtitleTracks(subs);
 
+                    // Container chapters → markers on the seek bar.
+                    readChapters();
+
+                    // Audio + subtitle choices remembered per title/series.
+                    const prefs = getPrefs(prefsKeyFor(currentMediaFile));
                     if (audio.length > 0) {
-                        activeAudioTrackIdRef.current = audio[0].id;
-                        setActiveAudioTrackId(audio[0].id);
+                        const savedAudio = prefs.audio
+                            ? audio.find((track) => trackLabel(track) === prefs.audio)
+                            : undefined;
+                        if (savedAudio && savedAudio.id !== audio[0].id) {
+                            try {
+                                player.selectAudioTrack(savedAudio.id);
+                            } catch {
+                                /* fall back to the default track */
+                            }
+                        }
+                        const chosen = savedAudio ?? audio[0];
+                        activeAudioTrackIdRef.current = chosen.id;
+                        setActiveAudioTrackId(chosen.id);
+                    }
+                    if (prefs.subtitle === null) {
+                        // Viewer explicitly chose "Off" for this title.
+                        try {
+                            await player.selectSubtitleTrack(null);
+                        } catch {
+                            /* ignore */
+                        }
+                    } else if (prefs.subtitle) {
+                        const savedSub = subs.find((track) => trackLabel(track) === prefs.subtitle);
+                        if (savedSub) {
+                            try {
+                                await player.selectSubtitleTrack(savedSub.id);
+                                setActiveSubtitleTrackId(savedSub.id);
+                            } catch {
+                                /* ignore */
+                            }
+                        }
                     }
 
                     // Resume where the crashed instance left off, otherwise from the
@@ -441,6 +604,12 @@ export default function VideoPlayerMovi() {
             durationRef.current = video.duration;
             setDuration(video.duration);
             setPlayerState('ready');
+            const nativePrefs = getPrefs(prefsKeyFor(currentMediaFile));
+            if (nativePrefs.rate && nativePrefs.rate !== 1) {
+                video.playbackRate = nativePrefs.rate;
+                playbackRateRef.current = nativePrefs.rate;
+                setPlaybackRate(nativePrefs.rate);
+            }
             const savedTime = localStorage.getItem(`vid_progress_${currentMediaFile.id}`);
             if (savedTime) {
                 const time = parseFloat(savedTime);
@@ -461,6 +630,10 @@ export default function VideoPlayerMovi() {
             if (now - lastHistoryWriteRef.current > HISTORY_WRITE_INTERVAL_MS) {
                 lastHistoryWriteRef.current = now;
                 recordDriveWatch(currentMediaFile, video.currentTime, video.duration);
+            }
+            const loop = loopRef.current;
+            if (loop.a !== null && loop.b !== null && video.currentTime >= loop.b) {
+                video.currentTime = loop.a;
             }
         };
 
@@ -553,7 +726,28 @@ export default function VideoPlayerMovi() {
         const handleKeyDown = (e: KeyboardEvent) => {
             switch (e.key) {
                 case 'Escape':
-                    handleClose();
+                    if (showHelp) setShowHelp(false);
+                    else handleClose();
+                    break;
+                case '?':
+                    e.preventDefault();
+                    setShowHelp((open) => !open);
+                    break;
+                case '>':
+                case '.':
+                    e.preventDefault();
+                    applyPlaybackRate(playbackRateRef.current + 0.25);
+                    showControlsTemporarily();
+                    break;
+                case '<':
+                case ',':
+                    e.preventDefault();
+                    applyPlaybackRate(playbackRateRef.current - 0.25);
+                    showControlsTemporarily();
+                    break;
+                case 'p':
+                    e.preventDefault();
+                    if (useNativeFallback) void togglePip();
                     break;
                 case ' ':
                 case 'k':
@@ -623,9 +817,25 @@ export default function VideoPlayerMovi() {
 
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [videoPlayerOpen, showControlsTemporarily, useNativeFallback, performSeek]);
+    }, [videoPlayerOpen, showControlsTemporarily, useNativeFallback, performSeek, applyPlaybackRate, togglePip, showHelp]);
+
+    // Picture-in-picture state (the browser can exit PiP on its own).
+    useEffect(() => {
+        const video = nativeVideoRef.current;
+        if (!video) return;
+        const onEnter = () => setPipActive(true);
+        const onLeave = () => setPipActive(false);
+        video.addEventListener('enterpictureinpicture', onEnter);
+        video.addEventListener('leavepictureinpicture', onLeave);
+        return () => {
+            video.removeEventListener('enterpictureinpicture', onEnter);
+            video.removeEventListener('leavepictureinpicture', onLeave);
+        };
+    }, [useNativeFallback, videoPlayerOpen]);
 
     if (!videoPlayerOpen || !currentMediaFile) return null;
+
+    const currentChapter = chapters.find((chapter) => currentTime >= chapter.start && currentTime < chapter.end) ?? null;
 
     const handleClose = () => {
         setVideoPlayerOpen(false);
@@ -752,6 +962,8 @@ export default function VideoPlayerMovi() {
 
             activeAudioTrackIdRef.current = trackId;
             setActiveAudioTrackId(trackId);
+            const picked = audioTracks.find((track) => track.id === trackId);
+            if (picked) savePrefs(prefsKey, { audio: trackLabel(picked) });
         } catch (err) {
             console.error('Audio track switch failed:', err);
             setErrorMessage(err instanceof Error ? err.message : 'Could not switch the audio track.');
@@ -822,6 +1034,12 @@ export default function VideoPlayerMovi() {
         player.selectSubtitleTrack(trackId);
         setActiveSubtitleTrackId(trackId);
         setSubMenuOpen(false);
+        if (trackId === null) {
+            savePrefs(prefsKey, { subtitle: null });
+        } else {
+            const picked = subtitleTracks.find((track) => track.id === trackId);
+            if (picked) savePrefs(prefsKey, { subtitle: trackLabel(picked) });
+        }
     };
 
     const formatTime = (seconds: number): string => {
@@ -851,9 +1069,27 @@ export default function VideoPlayerMovi() {
                 <div className="flex items-center justify-between">
                     <div className="flex-1 min-w-0">
                         <h3 className="text-white text-lg font-medium truncate">{currentMediaFile.name}</h3>
-                        <p className="text-white/60 text-sm">
-                            {formatTime(currentTime)} / {formatTime(duration)}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-white/60 text-sm">
+                            <span className="tabular-nums">
+                                {formatTime(currentTime)} / {formatTime(duration)}
+                            </span>
+                            {mediaBadgeList.map((badge) => (
+                                <span
+                                    key={badge}
+                                    className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-white/10 text-white/80 border border-white/10 whitespace-nowrap"
+                                >
+                                    {badge}
+                                </span>
+                            ))}
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-white/10 text-white/80 border border-white/10 whitespace-nowrap">
+                                {useNativeFallback ? 'Native engine' : 'MOVI engine'}
+                            </span>
+                            {currentChapter && currentChapter.title && (
+                                <span className="truncate max-w-[240px] text-white/70">· {currentChapter.title}</span>
+                            )}
+                            {playbackRate !== 1 && <span className="text-amber-300 tabular-nums">{playbackRate}x</span>}
+                            {loopA !== null && loopB !== null && <span className="text-amber-300">A-B loop</span>}
+                        </div>
                     </div>
 
                     <div className="flex items-center gap-2 ml-4">
@@ -1069,15 +1305,43 @@ export default function VideoPlayerMovi() {
             >
                 <div
                     ref={seekBarRef}
-                    className="w-full h-1.5 bg-white/20 rounded-full cursor-pointer mb-3 group hover:h-2.5 transition-all"
+                    className="relative w-full h-1.5 bg-white/20 rounded-full cursor-pointer mb-3 group hover:h-2.5 transition-all"
                     onClick={handleSeek}
                 >
+                    {loopA !== null && loopB !== null && duration > 0 && (
+                        <div
+                            className="absolute top-0 h-full bg-amber-400/70 rounded-full pointer-events-none"
+                            style={{
+                                left: `${(loopA / duration) * 100}%`,
+                                width: `${Math.max(0.5, ((loopB - loopA) / duration) * 100)}%`,
+                            }}
+                        />
+                    )}
                     <div
-                        className="h-full bg-blue-500 rounded-full relative"
+                        className="h-full bg-blue-500 rounded-full relative pointer-events-none"
                         style={{ width: `${progress}%` }}
                     >
                         <div className="absolute right-0 top-1/2 -translate-y-1/2 w-3.5 h-3.5 bg-white rounded-full shadow-lg opacity-0 group-hover:opacity-100 transition-opacity" />
                     </div>
+                    {chapters.map((chapter, index) => (
+                        <button
+                            key={`${chapter.start}-${index}`}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                if (useNativeFallback) {
+                                    const video = nativeVideoRef.current;
+                                    if (video) video.currentTime = chapter.start;
+                                } else if (playerRef.current) {
+                                    void performSeek(chapter.start);
+                                }
+                                showControlsTemporarily();
+                            }}
+                            className="absolute top-1/2 -translate-y-1/2 w-1.5 h-3 bg-white/70 hover:bg-white rounded-sm"
+                            style={{ left: `${duration > 0 ? (chapter.start / duration) * 100 : 0}%` }}
+                            title={chapter.title || `Chapter ${index + 1}`}
+                            aria-label={`Chapter ${index + 1}: ${chapter.title || ''}`}
+                        />
+                    ))}
                 </div>
 
                 <div className="flex items-center justify-between">
@@ -1122,12 +1386,105 @@ export default function VideoPlayerMovi() {
                     </div>
 
                     <div className="flex items-center gap-2">
+                        <button
+                            onClick={() => toggleLoopPoint('a')}
+                            className={`px-2 py-1 rounded text-xs font-semibold border transition-colors ${loopA !== null
+                                ? 'bg-amber-400/80 text-black border-amber-300'
+                                : 'text-white/70 border-white/20 hover:text-white hover:border-white/40'}`}
+                            title={loopA !== null ? 'Clear loop start' : 'Set A-B loop start'}
+                        >
+                            A
+                        </button>
+                        <button
+                            onClick={() => toggleLoopPoint('b')}
+                            className={`px-2 py-1 rounded text-xs font-semibold border transition-colors ${loopB !== null
+                                ? 'bg-amber-400/80 text-black border-amber-300'
+                                : 'text-white/70 border-white/20 hover:text-white hover:border-white/40'}`}
+                            title={loopB !== null ? 'Clear loop end' : 'Set A-B loop end'}
+                        >
+                            B
+                        </button>
+                        {(loopA !== null || loopB !== null) && <Repeat className="h-4 w-4 text-amber-300" aria-hidden />}
+
+                        <div className="relative">
+                            <button
+                                onClick={() => {
+                                    setRateMenuOpen((open) => !open);
+                                    setSubMenuOpen(false);
+                                    setAudioMenuOpen(false);
+                                }}
+                                className="px-2 py-1 rounded text-xs font-semibold text-white/80 hover:text-white border border-white/20 hover:border-white/40 transition-colors tabular-nums"
+                                title="Playback speed"
+                            >
+                                {playbackRate}x
+                            </button>
+                            {rateMenuOpen && (
+                                <div className="absolute bottom-10 right-0 w-28 rounded-xl bg-neutral-900/95 backdrop-blur-md border border-white/10 shadow-2xl py-1 z-[130]">
+                                    {PLAYBACK_RATES.map((rate) => (
+                                        <button
+                                            key={rate}
+                                            onClick={() => applyPlaybackRate(rate)}
+                                            className="w-full flex items-center justify-between px-3 py-1.5 text-white hover:bg-white/10 text-left text-xs"
+                                        >
+                                            {rate}x
+                                            {Math.abs(playbackRate - rate) < 0.01 && <Check className="h-3.5 w-3.5 text-emerald-400" />}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+
+                        {useNativeFallback && (
+                            <button
+                                onClick={() => void togglePip()}
+                                className="text-white hover:text-white/80 transition-colors"
+                                title="Picture-in-picture (P)"
+                            >
+                                <PictureInPicture2 className={`h-5 w-5 ${pipActive ? 'text-primary' : ''}`} />
+                            </button>
+                        )}
+
+                        <button
+                            onClick={() => setShowHelp(true)}
+                            className="text-white hover:text-white/80 transition-colors"
+                            title="Keyboard shortcuts (?)"
+                        >
+                            <HelpCircle className="h-5 w-5" />
+                        </button>
+
                         <button onClick={toggleFullscreen} className="text-white hover:text-white/80 transition-colors" title="Fullscreen (F)">
                             {isFullscreen ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}
                         </button>
                     </div>
                 </div>
             </div>
+
+            {showHelp && (
+                <div
+                    className="absolute inset-0 z-[140] bg-black/70 backdrop-blur-sm flex items-center justify-center p-6"
+                    onClick={() => setShowHelp(false)}
+                >
+                    <div
+                        className="w-full max-w-md rounded-2xl bg-neutral-950/95 border border-white/10 p-5"
+                        onClick={(event) => event.stopPropagation()}
+                    >
+                        <div className="flex items-center justify-between mb-3">
+                            <h3 className="text-white text-sm font-semibold">Keyboard shortcuts</h3>
+                            <button onClick={() => setShowHelp(false)} className="text-white/70 hover:text-white" aria-label="Close shortcuts">
+                                <X className="h-4 w-4" />
+                            </button>
+                        </div>
+                        <ul className="grid gap-1.5 text-xs text-white/80">
+                            {SHORTCUTS.map(([keys, label]) => (
+                                <li key={label} className="flex items-center justify-between gap-4">
+                                    <span className="text-white/60">{label}</span>
+                                    <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/10 text-[11px]">{keys}</kbd>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }
