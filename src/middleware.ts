@@ -15,6 +15,17 @@ export async function middleware(request: NextRequest) {
         return NextResponse.next();
     }
 
+    // Signed share links carry their own expiring token. Only the public
+    // viewer page and its token-authenticated byte endpoints bypass the cookie
+    // gate — creating links (POST /api/share) stays behind it.
+    if (
+        pathname.startsWith('/s/') ||
+        pathname === '/api/share/stream' ||
+        pathname === '/api/share/download'
+    ) {
+        return NextResponse.next();
+    }
+
     const token = request.cookies.get(ACCESS_COOKIE)?.value;
     if (await isValidAccessToken(token)) return NextResponse.next();
 

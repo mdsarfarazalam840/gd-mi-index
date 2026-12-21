@@ -49,7 +49,8 @@ export default function WelcomeOverlay({ children }: { children: React.ReactNode
 
     // Never cover the access screen, stay out of the way before the
     // client-only decision is made, and skip once dismissed.
-    if (!mounted || pathname === '/unlock' || (dismissed && !showWelcome)) {
+    // Never cover the access screen or public share pages.
+    if (!mounted || pathname === '/unlock' || pathname.startsWith('/s/') || (dismissed && !showWelcome)) {
         return <>{children}</>;
     }
 

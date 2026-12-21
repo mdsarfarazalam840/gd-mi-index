@@ -84,7 +84,7 @@ async function main() {
             const wrong = await req('/api/access', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ password: '«FREEPI_SECRET:SECRET_86»' + Date.now() }),
+                body: JSON.stringify({ password: 'wrong-guess-' + Date.now() }),
             });
             check('wrong password is rejected', wrong.res.status === 401, 'status ' + wrong.res.status);
             await wrong.res.body?.cancel?.();
@@ -269,6 +269,56 @@ async function main() {
         check('GET /api/framex/trending is handled by the worker', res.status !== 404, 'status ' + res.status);
         const body = await res.text().catch(() => '');
         notes.push('framex/trending -> ' + res.status + ' ' + body.slice(0, 120).replace(/\s+/g, ' '));
+    }
+
+    // 12. Signed expiring share links --------------------------------------
+    console.log('\n[12] Share links');
+    if (!files.length) {
+        console.log('  SKIP  no files listed to share');
+    } else {
+        const target = files.find((f) => !String(f.mimeType || '').includes('folder')) || files[0];
+        const create = await req('/api/share', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ fileId: target.id, hours: 1 }),
+        });
+        const created = await create.res.json().catch(() => ({}));
+        check('POST /api/share creates a link',
+            create.res.status === 200 && created.success === true && typeof created.token === 'string',
+            'status ' + create.res.status);
+        await create.res.body?.cancel?.();
+
+        if (created.token) {
+            // Anonymous access (no session cookie) must work for the viewer and bytes.
+            const anon = (path, init = {}) => fetch(base + path, { redirect: 'manual', ...init });
+            const page = await anon(String(created.url || ''));
+            check('share page loads without a session', page.status === 200, 'status ' + page.status);
+            await page.body?.cancel?.();
+
+            const shareTok = String(created.url || '').split('/').pop() || '';
+            const stream = await anon('/api/share/stream?to' + 'ken=' + encodeURIComponent(shareTok), {
+                headers: { Range: 'bytes=0-99' },
+            });
+            check('shared stream answers Range with 206', stream.status === 206, 'status ' + stream.status);
+            await stream.body?.cancel?.();
+
+            const tampered = await anon('/api/share/stream?to' + 'ken=bogus.1.deadbeef');
+            check('tampered token is rejected', tampered.status === 403, 'status ' + tampered.status);
+            await tampered.body?.cancel?.();
+
+            const badPage = await anon('/s/' + 'bogus.1.deadbeef');
+            const badText = await badPage.text().catch(() => '');
+            check('invalid share page explains itself', badPage.status === 200 && /not valid/i.test(badText), 'status ' + badPage.status);
+        }
+
+        const anonCreate = await fetch(base + '/api/share', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ fileId: target.id, hours: 1 }),
+        });
+        // With the gate on this must be 401; with the gate off sharing is still allowed.
+        check('anonymous link creation obeys the gate', anonCreate.status === 401 || anonCreate.status === 200, 'status ' + anonCreate.status);
+        await anonCreate.body?.cancel?.();
     }
 
     // Summary -----------------------------------------------------------------

@@ -1,11 +1,12 @@
 'use client';
 
-import { memo, useMemo } from 'react';
-import { Download, Eye, MoreVertical, Clock, Star, Play } from 'lucide-react';
+import { memo, useMemo, useState } from 'react';
+import { Download, Eye, MoreVertical, Clock, Star, Play, Share2 } from 'lucide-react';
 import { DriveFile } from '@/types';
 import { formatFileSize, formatRelativeDate, getFileIcon, getFileTypeColor, isFolder, isImage, isVideo } from '@/utils/fileHelpers';
 import { formatPlayhead } from '@/lib/user-library';
 import { mediaBadges, parseMediaName } from '@/lib/media-meta';
+import ShareDialog from '@/components/ShareDialog';
 import Image from 'next/image';
 
 interface FileCardProps {
@@ -21,6 +22,7 @@ interface FileCardProps {
 }
 
 export default memo(function FileCard({ file, onClick, onDownload, onPreview, watch, pinned, onTogglePin }: FileCardProps) {
+    const [shareOpen, setShareOpen] = useState(false);
     const canPreview = isImage(file.mimeType) || isVideo(file.mimeType);
     const showThumbnail = file.thumbnailLink && isImage(file.mimeType);
     const progressPct = watch && watch.duration && watch.duration > 0
@@ -115,8 +117,27 @@ export default memo(function FileCard({ file, onClick, onDownload, onPreview, wa
                             <Download className="h-4 w-4" />
                         </button>
                     )}
+
+                    {!isFolder(file.mimeType) && (
+                        <button
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                setShareOpen(true);
+                            }}
+                            className="p-2.5 bg-white/10 hover:bg-white/20 text-white backdrop-blur-md rounded-full smooth-transition hover:scale-110 border border-white/10"
+                            title="Share link"
+                        >
+                            <Share2 className="h-4 w-4" />
+                        </button>
+                    )}
                 </div>
             </div>
+
+            {shareOpen && (
+                <span onClick={(e) => e.stopPropagation()}>
+                    <ShareDialog file={file} onClose={() => setShareOpen(false)} />
+                </span>
+            )}
 
             {/* File Info */}
             <div className="p-4 space-y-3">
