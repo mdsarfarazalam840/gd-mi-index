@@ -320,6 +320,34 @@ async function main() {
         await anonCreate.body?.cancel?.();
     }
 
+    // 13. PWA + status ----------------------------------------------------------
+    console.log('\n[13] PWA assets');
+    {
+        // These three must stay reachable without a session (middleware skips them).
+        const anonFetch = (path) => fetch(base + path, { redirect: 'manual' });
+        const manifest = await anonFetch('/manifest.webmanifest');
+        const manifestBody = await manifest.text().catch(() => '');
+        check('manifest.webmanifest is public', manifest.status === 200 && manifestBody.includes('GD-Index'), 'status ' + manifest.status);
+
+        const sw = await anonFetch('/sw.js');
+        const swBody = await sw.text().catch(() => '');
+        check('service worker is public', sw.status === 200 && swBody.includes("addEventListener('fetch'"), 'status ' + sw.status);
+
+        const icon = await anonFetch('/icon-192.png');
+        check('PWA icon is public', icon.status === 200, 'status ' + icon.status);
+        await icon.body?.cancel?.();
+
+        const health = await req('/api/health');
+        check('health endpoint responds', health.res.status === 200, 'status ' + health.res.status);
+        await health.res.body?.cancel?.();
+
+        const listing = await req('/api/files?folderId=root');
+        const edge = listing.res.headers.get('x-edge-cache');
+        check('listing reports the edge cache state', Boolean(edge), 'x-edge-cache: ' + (edge || 'missing'));
+        notes.push('edge cache: ' + (edge || 'n/a'));
+        await listing.res.body?.cancel?.();
+    }
+
     // Summary -----------------------------------------------------------------
     console.log('\n────────────────────────────────────────');
     console.log('Passed: ' + pass + ' | Failed: ' + failures.length);

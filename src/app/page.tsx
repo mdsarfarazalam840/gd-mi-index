@@ -1,6 +1,7 @@
 import Header from '@/components/Header';
 import Breadcrumb from '@/components/Breadcrumb';
 import FileBrowser from '@/components/FileBrowser';
+import StatusIndicator from '@/components/StatusIndicator';
 import { driveClient } from '@/lib/google-drive';
 import { DriveFile } from '@/types';
 
@@ -37,6 +38,9 @@ export default async function HomePage() {
                 <div className="container max-w-screen-2xl px-4 text-center text-sm text-muted-foreground">
                     <p className="font-medium text-foreground">GD-Index <span className="text-primary mx-1">•</span> Next-Gen Browser</p>
                     <p className="mt-2 text-xs opacity-60">Built with Next.js & Tailwind</p>
+                    <p className="mt-2 text-[11px] opacity-60">
+                        <StatusIndicator />
+                    </p>
                 </div>
             </footer>
         </div>

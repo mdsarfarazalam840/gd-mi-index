@@ -45,6 +45,10 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-    // Skip Next internals and static assets; everything else is gated.
-    matcher: ['/((?!_next/static|_next/image|favicon.ico|libass/|subtitles-octopus).*)'],
+    // Skip Next internals, static assets and the PWA files (manifest, service
+    // worker, icons) — browsers fetch those before unlocking; everything else
+    // is gated.
+    matcher: [
+        '/((?!_next/static|_next/image|favicon.ico|icon.svg|icon-192.png|icon-512.png|apple-touch-icon.png|manifest.webmanifest|sw.js|libass/|subtitles-octopus).*)',
+    ],
 };

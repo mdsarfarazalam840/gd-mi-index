@@ -3,6 +3,7 @@ import { Inter } from 'next/font/google';
 import './globals.css';
 import { ThemeProvider } from '@/components/ThemeProvider';
 import WelcomeOverlay from '@/components/WelcomeOverlay';
+import ServiceWorkerRegistrar from '@/components/ServiceWorkerRegistrar';
 
 const inter = Inter({
     subsets: ['latin'],
@@ -15,6 +16,17 @@ export const metadata: Metadata = {
     description: 'Modern, feature-rich Google Drive index with search, media viewing, and download capabilities',
     keywords: ['google drive', 'index', 'file browser', 'media viewer'],
     authors: [{ name: 'GD-Index' }],
+    applicationName: 'GD-Index',
+    manifest: '/manifest.webmanifest',
+    icons: {
+        icon: [
+            { url: '/icon.svg', type: 'image/svg+xml' },
+            { url: '/favicon.ico', sizes: '32x32', type: 'image/x-icon' },
+            { url: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+            { url: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+        ],
+        apple: [{ url: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
+    },
 };
 
 export const viewport: Viewport = {
@@ -43,6 +55,7 @@ export default function RootLayout({
                     <WelcomeOverlay>
                         {children}
                     </WelcomeOverlay>
+                    <ServiceWorkerRegistrar />
                 </ThemeProvider>
             </body>
         </html>
