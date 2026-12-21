@@ -149,12 +149,14 @@ jobs:
           set -euo pipefail
           URL="${{ steps.deploy.outputs.deployment-url }}"
           if [ -z "$URL" ]; then URL="https://dev.${{ env.PAGES_PROJECT }}-150.pages.dev"; fi
-          for attempt in 1 2 3; do
+          # A fresh Pages deployment can 404 for a while while it propagates
+          # to the edge; retry for ~90s before declaring failure.
+          for attempt in 1 2 3 4 5 6; do
             echo "Smoke test attempt $attempt against $URL"
             if node scripts/smoke-test.mjs "$URL"; then exit 0; fi
-            sleep 10
+            sleep 15
           done
-          echo "❌ Smoke test failed after 3 attempts"
+          echo "❌ Smoke test failed after 6 attempts"
           exit 1
 
       - name: Summary
@@ -241,12 +243,14 @@ jobs:
           set -euo pipefail
           URL="${{ steps.deploy.outputs.deployment-url }}"
           if [ -z "$URL" ]; then URL="${{ env.PAGES_URL }}"; fi
-          for attempt in 1 2 3; do
+          # A fresh Pages deployment can 404 for a while while it propagates
+          # to the edge; retry for ~90s before declaring failure.
+          for attempt in 1 2 3 4 5 6; do
             echo "Smoke test attempt $attempt against $URL"
             if node scripts/smoke-test.mjs "$URL"; then exit 0; fi
-            sleep 10
+            sleep 15
           done
-          echo "❌ Smoke test failed after 3 attempts"
+          echo "❌ Smoke test failed after 6 attempts"
           exit 1
 
       - name: Summary
